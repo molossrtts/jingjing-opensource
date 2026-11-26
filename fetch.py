@@ -221,6 +221,25 @@ def _fetch_many(todo, cfg, log=print):
 
 
 
+def _fmt_minutes(m):
+    """把分钟数说成人话：1440 分钟没人想心算（2026-11-26）。
+
+    ⚠️ 用 `%.1f` 而不是 `%.0f`：90 分钟会显示成「2 小时」（四舍五入）——
+    而「1.5 小时」才准确。整点时才去掉小数。
+    """
+    try:
+        m = float(m)
+    except Exception:
+        return "%s 分钟" % m
+    if m >= 1440:
+        v = m / 1440.0
+        return ("%.0f 天" % v) if abs(v - round(v)) < 0.05 else ("%.1f 天" % v)
+    if m >= 60:
+        v = m / 60.0
+        return ("%.0f 小时" % v) if abs(v - round(v)) < 0.05 else ("%.1f 小时" % v)
+    return "%g 分钟" % m
+
+
 def _cool_down(todo, store, cfg, log=print):
     """这一轮该跳过哪些源。返回 `(要抓的, [(名字, 原因)])`。
 
@@ -288,8 +307,8 @@ def _cool_down(todo, store, cfg, log=print):
             last_ts = int(st.get("last_ts") or 0)
             if last_ts and (now - last_ts) < mi * 60:
                 wait = int((mi * 60 - (now - last_ts)) / 60)
-                skips.append((name, "这个源每 %g 分钟才抓一次，还要等 %d 分钟"
-                                    % (mi, max(1, wait))))
+                skips.append((name, "这个源每 %s 才抓一次，还要等 %s"
+                                    % (_fmt_minutes(mi), _fmt_minutes(max(1, wait)))))
                 continue
         keep.append(sc)
 
