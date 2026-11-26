@@ -448,12 +448,18 @@ def _pool_last_run(store):
     """每个方向「上次跑是什么时候」→ `{方向名: ts}`（没跑过 = 0）。
 
     2026-11-26 加：`_resolve_directions` 要靠它做轮转排序。
-    **从账本反推**，不另存状态 —— 账本本来就有 `方向·<name>` 的记录，
-    再存一份 `last_run` 迟早对不上（而且升级时要迁移）。
+
+    ⚠️ **必须查 `source_runs`（尝试记录），不能查 `ledger`（账本）** ——
+    第一版查的是账本，而账本只记**判过档的**内容。于是：
+      · 抓到了但还没判档（在队列里）→ 账本没记录 → 这个方向算「没跑过」
+      · 下一轮又选它 → **同样的方向被反复抓，队列越堆越多，其他方向永远轮不到**
+    实测就是这样：5 个方向连着两轮都被选中。
+
+    `source_runs` 记的是「这一轮抓取试过什么」，成功失败都记 —— 那才是「跑过没有」。
     """
     try:
         rows = store._db.execute(
-            "SELECT source, MAX(ts) FROM ledger WHERE source LIKE '方向·%' "
+            "SELECT source, MAX(ts) FROM source_runs WHERE source LIKE '方向·%' "
             "GROUP BY source").fetchall()
     except Exception:
         return {}
