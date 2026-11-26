@@ -361,7 +361,7 @@ class Store:
         except Exception:
             return out
         for src, run, ts, ok, reason in rows:
-            d = out.setdefault(src, {"runs": set(), "fails": 0,
+            d = out.setdefault(src, {"runs": set(), "fails": 0, "tries": 0,
                                      "last_fail_ts": 0, "fail_streak": 0,
                                      # `last_ts` = 最后一次**尝试**（不管成功失败），
                                      # 2026-11-26 加：给「源级最小抓取间隔」用 ——
@@ -373,6 +373,7 @@ class Store:
                                      # 是 B站 拦了我们，不是软件坏了。
                                      "last_reason": "", "_open": True})
             d["runs"].add(run or ("t%d" % (int(ts or 0) // 60)))
+            d["tries"] += 1
             if int(ts or 0) > int(d["last_ts"] or 0):
                 d["last_ts"] = int(ts or 0)
             if not ok:
@@ -388,6 +389,11 @@ class Store:
         for d in out.values():
             d["runs"] = len(d["runs"])
             d.pop("_open", None)
+            # **成功率**（2026-11-26 加）：`fail_streak` 只说明「现在连着失败几次」，
+            # 分不清「偶发抖动」和「稳定失效」—— 前者成功率 80%，后者 0%。
+            # 用户要知道「该不该换这个源」，看的是成功率，不是连续失败数。
+            d["ok_rate"] = (round((d["tries"] - d["fails"]) * 100.0 / d["tries"])
+                            if d["tries"] else None)
         return out
 
     @staticmethod

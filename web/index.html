@@ -957,9 +957,33 @@ function srcFailMark(name) {
   if (!st) return "";
   const fs = Number(st.fail_streak) || 0;
   const why = String(st.last_reason || "").trim();
+  const r = st.ok_rate;
+  const tries = Number(st.tries) || 0;
+  // **成功率低也算问题**（2026-11-26）：V2EX 成功率只有 7%（4/57），
+  // 但它偶尔成功一次就把 `fail_streak` 归零了 —— 只看连续失败会把它当好源。
+  // `tries >= 10` 是防样本太少：新源成功 1 次就 100%、失败 1 次就 0%，比例没意义。
+  if (r !== null && r !== undefined && tries >= 10 && Number(r) < 50) {
+    return "⚠ 不稳定（成功率 " + r + "%）" + (why ? "：" + why : "");
+  }
   if (fs >= 3) return "⚠ 连续失败 " + fs + " 次" + (why ? "：" + why : "");
   if (fs > 0) return "上次失败" + (why ? "：" + why : "");
   return "";
+}
+
+/** 成功率（2026-11-26 加）。
+ *  为什么要单独一个：`fail_streak` 只说明「现在连着失败几次」，
+ *  分不清「偶发抖动」（成功率 80%）和「稳定失效」（0%）。
+ *  用户要决定「该不该换这个源」，看的是成功率。
+ */
+function srcOkRate(name) {
+  const st = (LAST_RUN_STATS || {})[name];
+  if (!st) return "";
+  const r = st.ok_rate;
+  if (r === null || r === undefined) return "";
+  const tries = Number(st.tries) || 0;
+  const fails = Number(st.fails) || 0;
+  if (!tries) return "";
+  return "成功率 " + r + "%（" + (tries - fails) + "/" + tries + " 次）";
 }
 let SRC_IDX = 0;    // 当前正在编辑第几条
 
@@ -1858,19 +1882,26 @@ function renderSrcList(cfg) {
   let html = "";
   if (srcs.length) {
     html += '<div class="ddgrp">已配置（点开可看 / 补）</div>' +
-      srcs.map((s, i) =>
-        `<div class="dditem" data-i="${i}" title="${esc([srcFailMark(s.name), s.url || s.keyword || ""].filter(Boolean).join(" · "))}">` +
+      srcs.map((s, i) => {
+        // 两个来源都可能带「成功率」，拼进 title 时去重（否则 B站 那种会显示两次）
+        const _fm = srcFailMark(s.name);
+        const _rate = srcOkRate(s.name);
+        const _tip = [_fm, _fm.indexOf("成功率") >= 0 ? "" : _rate,
+                      s.url || s.keyword || ""].filter(Boolean).join(" · ");
+        return (
+        `<div class="dditem" data-i="${i}" title="${esc(_tip)}">` +
         `<span class="ddname">${esc(s.name || ("源 " + (i + 1)))}</span>` +
         `${tplNeed(s) ? '<span class="ddtag need">需填</span>' : ""}` +
         // ⚠ 失败标记（2026-11-26）：以前 `srcFailMark()` 只加在原生 <option> 上，
         //   而数据源用的是**自绘下拉**——于是 V2EX 连续失败 49 次，界面上和正常源
         //   长得一模一样，用户只会以为「它没内容」。完整原因放 title 里。
-        `${srcFailMark(s.name) ? '<span class="ddtag fail">⚠ 失败</span>' : ""}` +
+        `${srcFailMark(s.name) ? '<span class="ddtag fail">⚠ 异常</span>' : ""}` +
         `${s.enabled === false ? '<span class="ddtag">停用</span>' : ""}` +
         `<button class="ddgo" data-go="${i}" title="立即只抓这一个源（不抓别的）"` +
         ` style="margin-left:6px;padding:0 6px;font-size:10px;flex:none;` +
         `background:var(--surface);border:1px solid var(--line);border-radius:5px;` +
-        `color:var(--fg);cursor:pointer">抓</button></div>`).join("");
+        `color:var(--fg);cursor:pointer">抓</button></div>`);
+      }).join("");
   }
   if (addable.length) {
     html += '<div class="ddgrp">可添加（选中即加）</div>' +
