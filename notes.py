@@ -10,6 +10,36 @@ import urllib.request
 from ._util import _dlog, _now, _prog, _slug, _try_write
 
 
+def _log_fallback(msg):
+    """降级事件**额外落盘**（2026-11-26 加）。
+
+    为什么需要：`_write_note` 里那句「[降级] 这篇笔记没进笔记库，落到了 X」
+    只是交给调用方的 `log` 回调 —— 而 API 调用的 `log` **只回给前端、不写文件**。
+    于是这种异常**过一眼就没了**。
+
+    实测代价：2026-11-22 有 **3 篇笔记降级**到 fallback 目录，躺着两周没人知道，
+    笔记库里查不到、用户以为丢了。11-26 又降级了 1 篇。
+
+    写到 `logs/patrol-fallback.log`（和 patrol-serve.log 同目录）—— 降级是异常，
+    应该单独一份、能直接 tail。写不了就算了，不能因为记日志失败影响主流程。
+    """
+    try:
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        d = os.path.join(base, "logs")
+        os.makedirs(d, exist_ok=True)
+        with io.open(os.path.join(d, "patrol-fallback.log"), "a", encoding="utf-8") as f:
+            f.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+    except Exception as e:
+        # **不能静默**：记日志本身失败时，至少要让人在 stderr 看到一句。
+        # 原来这里只有 `pass`，结果「降级没留痕」这件事本身也没留痕 ——
+        # 排查时完全看不出是路径错了还是权限不够（2026-11-26 踩）。
+        try:
+            import sys as _sys
+            print("[notes] 降级日志写失败：%r" % e, file=_sys.stderr)
+        except Exception:
+            pass
+
+
 
 def _write_note(cfg, item, tier, why, cluster="", log=None, title_zh="", summary_zh=""):
     """按档位写笔记。返回路径或空串。
@@ -33,8 +63,14 @@ def _write_note(cfg, item, tier, why, cluster="", log=None, title_zh="", summary
                                                      title_zh=title_zh,
                                                      summary_zh=summary_zh)),
                                log=log)
-        if path and _fb and log:
-            log("[降级] 这篇笔记没进笔记库，落到了 %s" % path)
+        if path and _fb:
+            msg = "[降级] 这篇笔记没进笔记库，落到了 %s" % path
+            if log:
+                log(msg)
+            # **同时落盘**：API 的 log 只回前端，不写文件 —— 降级这种异常要留痕
+            _log_fallback("%s ← 原本该进 %s / 簇=%s / 档=%s"
+                          % (path, outp.get("notes_root") or "(未配)",
+                             cluster or "?", tier))
         return path
     except Exception as e:
         if log:
