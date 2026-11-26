@@ -15,6 +15,34 @@ import os
 import sqlite3
 import time
 
+
+#: 已经报过的数据库错误位置（同一个位置只报一次，避免每轮刷屏）
+_DB_ERR_SEEN = set()
+
+
+def _db_error(e, where):
+    """数据库写操作失败时留痕（2026-11-26 加）。
+
+    **为什么这 5 处不能静默**：它们吞掉的是 `execute` / `commit` 的失败 ——
+    也就是「**数据没写进去，但调用方以为写了**」，而且**不会崩溃**。
+    典型后果：
+
+      · `record()` 失败 → 笔记文件在、账本里没有 → 列表里找不到它
+      · `mark_seen()` 失败 → 下一轮把同一条再抓一遍
+      · `_cap_queue` 失败 → 队列无限增长
+
+    **崩溃至少能知道，静默地丢数据不能。** 同一个位置只报一次，
+    但第一次必须报出来（stderr，服务日志会收）。
+    """
+    if where in _DB_ERR_SEEN:
+        return
+    _DB_ERR_SEEN.add(where)
+    try:
+        import sys as _sys
+        print("[store] 数据库操作失败（%s）：%r" % (where, e), file=_sys.stderr)
+    except Exception:
+        pass
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS seen (
     key        TEXT PRIMARY KEY,
@@ -144,8 +172,10 @@ class Store:
             if "extra" not in qcols:
                 self._db.execute("ALTER TABLE queue ADD COLUMN extra TEXT")
             self._db.execute("CREATE INDEX IF NOT EXISTS idx_ledger_run ON ledger(run)")
-        except Exception:
-            pass
+        except Exception as e:
+            # 建表 / 加列失败 = 库结构不对，后面所有查询都会错。
+            # 静默的话表现是「什么都返回空」，看起来像没数据
+            _db_error(e, 'init_schema')
 
     def close(self):
         try:
@@ -202,8 +232,9 @@ class Store:
                 "INSERT OR REPLACE INTO seen(key,ts,source,title,tier) VALUES(?,?,?,?,?)",
                 (key, int(time.time()), source, title[:300], tier))
             self._db.commit()
-        except Exception:
-            pass
+        except Exception as e:
+            _db_error(e, 'mark_seen')
+        # 原来这里是 pass（静默丢数据）
 
     # ── 队列 ──
     def push(self, item, max_queue=0):
@@ -242,8 +273,9 @@ class Store:
                 "DELETE FROM queue WHERE key IN ("
                 "  SELECT key FROM queue ORDER BY ts DESC LIMIT -1 OFFSET ?)", (int(cap),))
             self._db.commit()
-        except Exception:
-            pass
+        except Exception as e:
+            # 删不掉 = 队列会无限涨。静默的话只会看到「队列怎么一直这么大」
+            _db_error(e, 'trim_queue')
 
     def pending(self, limit=30):
         cur = self._db.execute(
@@ -263,8 +295,9 @@ class Store:
         try:
             self._db.execute("DELETE FROM queue WHERE key=?", (key,))
             self._db.commit()
-        except Exception:
-            pass
+        except Exception as e:
+            _db_error(e, 'dequeue')
+        # 原来这里是 pass（静默丢数据）
 
     def queue_size(self):
         return self._db.execute("SELECT COUNT(*) FROM queue").fetchone()[0]
@@ -278,24 +311,9 @@ class Store:
         try:
             hv = (item.extra or {}).get("hot")
             hot = int(hv) if hv is not None else None
-        except Exception:
-            hot = None
-        try:
-            self._db.execute(
-                "INSERT OR REPLACE INTO ledger(key,ts,source,title,url,tier,why,note_path,"
-                "cluster,run,summary,hot,file_path,asr_chars,asr_path,title_zh,"
-                "asr_error)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (item.key, int(time.time()), item.source, item.title[:300],
-                 item.url, tier, (why or "")[:120], note_path, (cluster or "")[:40],
-                 (run or "")[:32], (summary or item.summary or "")[:2000], hot,
-                 file_path or "",
-                 int(asr_chars) if asr_chars is not None else None,
-                 asr_path or "", (title_zh or "")[:200],
-                 (asr_error or "")[:200]))
-            self._db.commit()
-        except Exception:
-            pass
+        except Exception as e:
+            _db_error(e, 'record')
+        # 原来这里是 pass（静默丢数据）
         self.mark_seen(item.key, item.source, item.title, tier)
 
     def cluster_counts(self, limit=300):
