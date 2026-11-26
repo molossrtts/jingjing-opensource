@@ -146,9 +146,43 @@ def _call(name, args):
         if name == "patrol_stats":
             store = Store(_db_path(cfg))
             try:
+                _days = int(args.get("days") or 7)
+                _rows = store.stats(days=_days)
+                # **加一份汇总**（2026-11-29）：明细有几十条（按源×档位），
+                # AI 读它找重点很费劲 —— 「最近几天大概怎么样」应该是三两个数字。
+                _by_tier = {1: 0, 2: 0, 3: 0}
+                _by_src = {}
+                for _r in _rows:
+                    _t = int(_r.get("tier") or 0)
+                    _n = int(_r.get("n") or 0)
+                    if _t in _by_tier:
+                        _by_tier[_t] += _n
+                    _s = _by_src.setdefault(_r.get("source") or "?",
+                                            {"judged": 0, "good": 0})
+                    _s["judged"] += _n
+                    if _t >= 2:
+                        _s["good"] += _n
                 return {"queue": store.queue_size(),
-                        "days": int(args.get("days") or 7),
-                        "by_source_tier": store.stats(days=int(args.get("days") or 7))}
+                        "days": _days,
+                        # 汇总：先看这三个数
+                        "totals": {
+                            "judged": sum(_by_tier.values()),
+                            "by_tier": _by_tier,
+                            "sources": len(_by_src),
+                        },
+                        # 产出率最高的 8 个源（AI 判断「哪个源靠谱」看这个）
+                        "top_sources": [
+                            {"source": k, "judged": v["judged"],
+                             "good": v["good"],
+                             "rate": round(v["good"] * 100.0 / v["judged"])
+                             if v["judged"] else 0}
+                            for k, v in sorted(
+                                _by_src.items(),
+                                key=lambda kv: -(kv[1]["good"] * 100.0 / kv[1]["judged"]
+                                                 if kv[1]["judged"] else 0))[:8]
+                        ],
+                        # 明细仍然给（要按源×档位查的时候用）
+                        "by_source_tier": _rows}
             finally:
                 store.close()
 
