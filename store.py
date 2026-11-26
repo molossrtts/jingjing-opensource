@@ -312,8 +312,25 @@ class Store:
             hv = (item.extra or {}).get("hot")
             hot = int(hv) if hv is not None else None
         except Exception as e:
+            hot = None
+            _db_error(e, 'record_hot')
+        try:
+            self._db.execute(
+                "INSERT OR REPLACE INTO ledger(key,ts,source,title,url,tier,why,note_path,"
+                "cluster,run,summary,hot,file_path,asr_chars,asr_path,title_zh,"
+                "asr_error)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (item.key, int(time.time()), item.source, item.title[:300],
+                 item.url, tier, (why or "")[:120], note_path, (cluster or "")[:40],
+                 (run or "")[:32], (summary or item.summary or "")[:2000], hot,
+                 file_path or "",
+                 int(asr_chars) if asr_chars is not None else None,
+                 asr_path or "", (title_zh or "")[:200],
+                 (asr_error or "")[:200]))
+            self._db.commit()
+        except Exception as e:
+            # 写账本失败 = 这条在列表里看不到，必须留痕
             _db_error(e, 'record')
-        # 原来这里是 pass（静默丢数据）
         self.mark_seen(item.key, item.source, item.title, tier)
 
     def cluster_counts(self, limit=300):
