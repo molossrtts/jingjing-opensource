@@ -138,7 +138,14 @@ def _fetch_many(todo, cfg, log=print):
         if src is None:
             return nm, sc, None, "unknown type"
         try:
-            return nm, sc, src.fetch(), None
+            r = src.fetch()
+            # 「降级过」要说出来（2026-11-26）：B站 UP 主源的空间接口被风控时
+            # 会自动改用搜索接口，**结果变少但不报错**——不说的话用户会以为
+            # 「这个 UP 只发了这么几条」。
+            _dn = getattr(src, "downgrade_note", "")
+            if _dn:
+                log("[fetch] %-16s ⚠ %s" % (nm, _dn))
+            return nm, sc, r, None
         except SourceError as e:
             return nm, sc, None, e.reason
         except Exception as e:

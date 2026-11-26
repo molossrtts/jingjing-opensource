@@ -55,6 +55,18 @@ _CRED_CANDIDATES = [
 ]
 
 
+def _is_risk(text):
+    """这段错误文本是不是「风控」？风控才走降级搜索，别的原因（比如 mid 错）不该降。
+
+    2026-11-26 实测的形态：
+      · `API code=-352 msg=风控校验失败`（空间接口最常见的）
+      · `HTTP 412`（B站 用它表示风控拦截，不是 HTTP 语义里的先决条件失败）
+      · `风控 -412（请求太频繁）`（`_api` 里自己包装的）
+    """
+    t = str(text or "")
+    return ("-352" in t) or ("412" in t) or ("风控" in t)
+
+
 def _load_cookie():
     """从鱼塘的凭证文件读 cookie。**读不到就空着**——公开接口不需要登录。"""
     for p in _CRED_CANDIDATES:
@@ -211,6 +223,34 @@ class BiliSource(Source):
     def _fetch_up(self):
         if not self.mid:
             raise SourceError(self.name, "mode=up 但没有配 mid")
+        try:
+            return self._fetch_up_pages()
+        except SourceError as e:
+            # **风控时降级到搜索**（2026-11-26）：
+            # `/x/space/wbi/arc/search` 对这个接口风控很严（实测连续 25 次
+            # `-352 风控校验失败` / `HTTP 412`，cookie 有效也没用），
+            # 但**搜索接口是好的**（同一个 cookie、同一台机器）。
+            # 所以空间接口被风控时，改用「按 UP 名搜 + 按 author 精确过滤」。
+            # 代价：搜索每页只给 20 条、拿不到完整历史（对「每天发一条」的 UP
+            # 够覆盖半个月）。这个取舍写在 `downgrade_note` 里，不静默。
+            if not _is_risk(str(e)):
+                raise
+            # 降级搜索**自己也可能被风控**（实测：空间接口被拦时，短时间内再打
+            # 搜索接口同样吃 412）。这时候要把两边原因都报出来 ——
+            # 只说「HTTP 412」用户分不清是哪一步挂的，也不知道已经试过降级。
+            try:
+                items = self._fetch_up_via_search()
+            except SourceError as e2:
+                raise SourceError(
+                    self.name,
+                    "空间接口被风控（%s）；降级按 UP 名搜索也失败（%s）"
+                    % (str(e)[:50], str(e2)[:50]))
+            self.downgrade_note = ("空间接口被风控（%s），已降级到按 UP 名搜索"
+                                   "（只拿得到最近约 20 条）" % str(e)[:60])
+            return items
+
+    def _fetch_up_pages(self):
+        """空间接口（wbi 签名）翻页取全部投稿。"""
         # ⚠️ 2026-11-25 修：`/x/space/arc/search` 已被 B站 废弃
         # （匿名报 -799 限流、带 cookie 报 HTTP 412）。必须走 wbi 签名版
         # `/x/space/wbi/arc/search`；同时翻页取完整个投稿列表
@@ -247,6 +287,55 @@ class BiliSource(Source):
             pn += 1
         return items
 
+    def _fetch_up_via_search(self):
+        """降级路径：用搜索接口按 UP 名搜，再按 author 精确过滤。
+
+        UP 名的来源优先级：`cfg.author` → `cfg.keyword` → 从 `name` 里剥掉「B站·」。
+        **只保留 author 完全等于它的** —— 搜索会混进别人的视频（尤其名字相近的号）。
+        """
+        kw = (self.cfg.get("author") or self.cfg.get("keyword")
+              or (self.name or "").replace("B站·", "")).strip()
+        if not kw:
+            raise SourceError(self.name, "空间接口被风控，而且没有 UP 名可用于搜索")
+        items = []
+        cutoff = time.time() - self.days * 86400
+        seen = set()
+        for pn in (1, 2):              # 最多 2 页（40 条），搜索也没有翻页价值
+            # ⚠️ **`order` 不能省**（2026-11-26 实测）：少了它搜索返回空 result，
+            # 看起来像「搜不到这个 UP」——而实际上参数不完整。
+            # 照抄 `_fetch_search` 的参数集，别再自己拼一套。
+            d = self._api("https://api.bilibili.com/x/web-interface/search/type",
+                          {"search_type": "video", "keyword": kw,
+                           "order": self.order or "totalrank", "page": pn})
+            rows = d.get("result") or []
+            if not rows:
+                break
+            for r in rows:
+                au = (r.get("author") or "").strip()
+                if au != kw:
+                    continue
+                bv = r.get("bvid") or ""
+                if not bv or bv in seen:
+                    continue
+                seen.add(bv)
+                ts = r.get("pubdate") or 0
+                if self.days and ts and ts < cutoff:
+                    continue
+                title = re.sub(r"<[^>]+>", "", r.get("title") or "")   # 去高亮标签
+                it = self._make_item(bvid=bv, title=title,
+                                     desc=r.get("description") or "",
+                                     author=au, ts=ts,
+                                     extra={"play": r.get("play"),
+                                            "duration": r.get("duration")})
+                if it is not None:
+                    items.append(it)
+        if not items:
+            raise SourceError(self.name,
+                              "空间接口被风控，降级搜索也没有找到这个 UP 的视频"
+                              "（UP 名 %r，可能改名了——可在源里配 author 字段指定）" % kw)
+        return items
+
+    
     def _make_item(self, bvid, title, desc, author, ts, extra):
         """构造一条 Item。**数据不全就返回 None，让调用方跳过。**
 
