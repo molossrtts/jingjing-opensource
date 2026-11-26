@@ -153,11 +153,40 @@ def _call(name, args):
                 store.close()
 
         if name == "patrol_sources":
+            # 2026-11-29 补：原来只给 name/type/quota/enabled，
+            # **把两个决定「这个源到底会不会跑」的字段漏了**：
+            #   · `min_interval_minutes` —— V2EX 显示 quota=10，实际一天才跑一次
+            #   · `fail_streak` / `auto_disabled_reason` —— 连续失败的源看起来和正常源一样
+            # AI 拿这个结果去判断「这个源能不能用」会被误导。
+            store = Store(_db_path(cfg))
+            try:
+                try:
+                    _stats = store.source_run_stats(days=14)
+                except Exception:
+                    _stats = {}
+            finally:
+                store.close()
+            out = []
+            for s in (cfg.get("sources") or []):
+                _nm = s.get("name") or ""
+                _st = _stats.get(_nm) or {}
+                out.append({
+                    "name": _nm,
+                    "type": s.get("type"),
+                    "quota": s.get("quota"),
+                    "enabled": s.get("enabled", True),
+                    # 「多久才跑一次」：没配就是每轮都跑
+                    "min_interval_minutes": s.get("min_interval_minutes") or 0,
+                    # 健康度：连续失败和成功率（和界面上看到的一致）
+                    "fail_streak": int(_st.get("fail_streak") or 0),
+                    "ok_rate": _st.get("ok_rate"),
+                    "last_fail": (_st.get("last_reason") or "")[:60],
+                    "auto_disabled": bool(s.get("auto_disabled_reason")),
+                })
             return {"types": known_types(),
-                    "sources": [{"name": s.get("name"), "type": s.get("type"),
-                                 "quota": s.get("quota"),
-                                 "enabled": s.get("enabled", True)}
-                                for s in (cfg.get("sources") or [])]}
+                    "note": ("min_interval_minutes > 0 表示这个源多久才跑一次"
+                             "（不是每轮都抓）；ok_rate 是近 14 天成功率"),
+                    "sources": out}
 
         if name == "patrol_search":
             # **查资料的第一步**：先问本地攒过什么，零成本秒回；没命中再上网。
