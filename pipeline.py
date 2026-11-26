@@ -87,6 +87,9 @@ def judge_pending(cfg, store, log=print, limit=None, should_stop=None, run=""):
     from .sources.base import Item
     tiers = {}
     notes = 0
+    #: 该写却没写成的篇数（写盘失败 / `_try_write` 两条路都不通）。
+    #: 和 `notes` 分开 —— 「判了 30 条、写了 25 篇」这种缺口必须能解释。
+    notes_failed = 0
     videos = 0
     asr_done = 0
     asr_budget = None   # 本轮转写预算，第一次用时才建
@@ -152,6 +155,15 @@ def judge_pending(cfg, store, log=print, limit=None, should_stop=None, run=""):
                          summary_zh=sum_zh)
         if np:
             notes += 1
+        elif _note_mode(cfg, tier or 0):
+            # **该写却没写成**（2026-11-29 加）。
+            # `_write_note` 返回空串有三种原因，之前全混在一起：
+            #   ① `notes_root` 没配 → 正常（`_note_mode` 会返回空，不进这个分支）
+            #   ② 这一档配的是 skip → 正常（同上，`_note_mode` 返回空）
+            #   ③ **写盘失败 / 降级也没有** → 真失败 ← 只有这个会进来
+            # 原来写完 `if np: notes += 1` 就没了，**写失败完全静默** ——
+            # 用户只会看到「判了 30 条、写了 25 篇」，那 5 条去哪了没人知道。
+            notes_failed += 1
         # 永久笔记：只对够格的内容提炼「一条可复用的想法」。
         # ⚠️ 这一步**要额外调一次模型**，所以默认关、且只对高档位做——
         # 全开的话每轮成本翻倍，而大部分内容本来就不值得留成想法。
@@ -227,7 +239,14 @@ def judge_pending(cfg, store, log=print, limit=None, should_stop=None, run=""):
         done += 1
         _prog(done=done, detail=(it.title or "")[:40])
     _log_usage(cfg, j.usage, done)
-    return {"judged": done, "tiers": tiers, "notes": notes, "videos": videos,
+    # **「该写没写成」要说出来**（2026-11-29）：不然用户只看到
+    # 「判了 30 条、写了 25 篇」，那 5 条悄无声息地没了。
+    if notes_failed:
+        log("[notes] ⚠ 有 %d 篇该写却没写成 —— 检查 output.notes_root 是否存在/可写"
+            % notes_failed)
+    return {"judged": done, "tiers": tiers, "notes": notes,
+            "notes_failed": notes_failed,
+            "videos": videos,
             "asr": asr_done, "evergreens": evergreens,
             "cancelled": stopped, "total": len(rows), "usage": j.usage}
 
