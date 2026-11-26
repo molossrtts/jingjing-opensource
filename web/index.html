@@ -1298,6 +1298,8 @@ function renderConfig(d) {
   const j = d.judge || {}, ch = d.chat || {}, a = d.asr || {}, w = d.write || {};
   const au = d.auto || {};
   const lim = d.limits || {}, out = d.output || {};
+  // 总体模型块：这里只用 base_url（自定义端点，2026-11-26 加）
+  const LL = d.llm || {};
   // 笔记详略：新格式是按档的 dict；老配置是字符串（一个值管所有档 + judge.min_tier 当门槛）。
   // 老格式必须**按 min_tier 推断每档实际怎么写**，否则界面会显示「1 分也写摘要」，
   // 而实际 1 分被 min_tier 拦着根本没写——显示和行为对不上。
@@ -1321,6 +1323,19 @@ function renderConfig(d) {
     <details class="grp" data-grp="judge"><summary>评级（几分算值得看）</summary>
       <div id="capstate-judge" class="autostate"><span style="color:var(--dim2)">读取状态…</span></div>
       ${fld("启用", `<input type="checkbox" data-p="judge.enabled" ${j.enabled !== false ? "checked" : ""}>`)}
+      ${fld("模型端点", `<div style="flex:1;min-width:0">
+        <input type="text" data-p="llm.base_url" value="${esc(LL.base_url || "")}"
+          placeholder="留空 = 用内置供应商（DeepSeek / 智谱 / OpenAI / 通义 / 本地 Ollama）"
+          style="width:100%;font-family:Consolas,monospace;font-size:11px;padding:5px 7px;
+                 background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px">
+        <div style="color:var(--dim2);font-size:11px;margin-top:3px">
+          要接<b>中转站 / 自建代理 / 局域网网关 / 公司内网模型</b>时填这里——
+          必须是完整的 <code>chat/completions</code> 地址（OpenAI 兼容），例如
+          <code>http://192.168.1.9:8000/v1/chat/completions</code>。
+          <b>填了它就用它</b>，不用再改「供应商」那个字段。
+          不需要 key 的本地网关留空下方的 key 即可。
+        </div>
+      </div>`)}
       ${fld("强度", `<select id="judgestrength" style="min-width:250px">
         <option value="default">默认（不传，服务端自己定）</option>
         <option value="cheap">省（off，200 token）</option>

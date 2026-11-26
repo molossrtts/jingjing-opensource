@@ -139,6 +139,9 @@ class Judge:
         self.cfg = cfg or {}
         self.api = (self.cfg.get("api") or "deepseek").lower()
         self.model = self.cfg.get("model") or "deepseek-chat"
+        # **自定义端点**（2026-11-26）：`api == "custom"` 时用它代替供应商字典。
+        # 必须是完整的 OpenAI 兼容 chat/completions 地址。
+        self.base_url = (self.cfg.get("base_url") or "").strip()
         self.max_tokens = int(self.cfg.get("max_tokens") or 200)
         # 思考强度：off / low / high / max。**空 = 不传这个参数**，用服务端默认。
         # 2026-11-22 实测：`api.deepseek.com/chat/completions` 直接认它，返回里带
@@ -160,6 +163,11 @@ class Judge:
         # 本地 Ollama 不需要 key，但不能让 available() 判成「没 key 不可用」
         if self.api == "ollama":
             return "ollama-local"
+        # 自定义端点同理（2026-11-26）：本地网关 / 内网模型常常不校验 key。
+        # 填了 base_url 就当成「配置完整」，给个占位值；真要 key 的用户会填 api_key
+        # （上面那一句已经先返回了真 key）。
+        if self.base_url:
+            return "custom-endpoint"
         envs = {
             "deepseek": ("DEEPSEEK_API_KEY",),
             "zhipu": ("ZHIPU_API_KEY", "ZHIPUAI_API_KEY"),
@@ -187,6 +195,11 @@ class Judge:
         return ""
 
     def _endpoint(self):
+        # **自定义端点优先**（2026-11-26）：只要 `base_url` 有值，就不管 `api` 是什么。
+        # 为什么这样：用户在界面填了地址，意图已经足够明确 —— 让他还要记得
+        # 把 `api` 改成 `custom` 才能生效，就是又要他记两件事。
+        if self.base_url:
+            return self.base_url, self.model
         return {
             "deepseek": ("https://api.deepseek.com/chat/completions", "deepseek-chat"),
             "zhipu": ("https://open.bigmodel.cn/api/paas/v4/chat/completions", "glm-4-flash"),

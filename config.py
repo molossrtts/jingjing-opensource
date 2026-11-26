@@ -98,6 +98,12 @@ DEFAULTS = {
         "api": "deepseek",
         "model": "deepseek-chat",
         "api_key": "",
+        # **自定义端点**（2026-11-26 加）：填了它、且 `api = "custom"` 时用它代替
+        # 供应商字典。这样 token 中转站 / 自建代理 / 局域网网关 / 公司内网模型都能接。
+        # 必须是完整的 chat/completions 地址（OpenAI 兼容），例如
+        #   http://192.168.1.9:8000/v1/chat/completions
+        # 留空 = 用 `api` 对应的内置供应商。
+        "base_url": "",
     },
     "judge": {
         # 内置 API 判档：不走会话，不依赖 DSH
@@ -418,7 +424,9 @@ def llm_for(cfg, block="judge"):
     """
     b = dict((cfg or {}).get(block) or {})
     llm = (cfg or {}).get("llm") or {}
-    for k in ("api", "model", "api_key"):
+    # `base_url` 一起搬（2026-11-26）：它只在 `api == "custom"` 时有意义，
+    # 但必须能从顶层 `llm` 传到 `judge` / `chat` 块，否则界面上填了不生效。
+    for k in ("api", "model", "api_key", "base_url"):
         cur = b.get(k)
         legacy_default = ((k == "model" and cur == _LEGACY_MODEL)
                           or (k == "api" and cur == _LEGACY_API))
