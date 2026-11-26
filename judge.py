@@ -142,12 +142,25 @@ class Judge:
         # **自定义端点**（2026-11-26）：`api == "custom"` 时用它代替供应商字典。
         # 必须是完整的 OpenAI 兼容 chat/completions 地址。
         self.base_url = (self.cfg.get("base_url") or "").strip()
-        self.max_tokens = int(self.cfg.get("max_tokens") or 200)
+
+        # ⚠️ **这三个转换必须裹 try**（2026-11-26）：
+        # 它们原来都是裸 `int(cfg.get(...))`，配置里写了非数字（手改 JSON 手滑、
+        # 或者从别处拷了带引号的值）就会在**构造时**抛 ValueError ——
+        # 而构造发生在 `judge_pending` 开头，**整轮判档直接崩**，
+        # 报错还只是一句 `invalid literal for int()`，看不出是哪个字段。
+        # 配置写坏不该让功能停摆：退回默认值继续跑（宁可保守，不要全死）。
+        def _num(key_name, dflt, cast):
+            try:
+                return cast(self.cfg.get(key_name) or dflt)
+            except Exception:
+                return dflt
+
+        self.max_tokens = _num("max_tokens", 200, int)
         # 思考强度：off / low / high / max。**空 = 不传这个参数**，用服务端默认。
         # 2026-11-22 实测：`api.deepseek.com/chat/completions` 直接认它，返回里带
         # `reasoning_content` 和 `completion_tokens_details.reasoning_tokens`。
         self.reasoning_effort = str(self.cfg.get("reasoning_effort") or "").strip().lower()
-        self.timeout = float(self.cfg.get("timeout") or 30)
+        self.timeout = _num("timeout", 30.0, float)
         self.enabled = bool(self.cfg.get("enabled", True))
         self.key = key or self._find_key()
         #: 本次运行累计的真实 token 用量（API 返回的 usage）。**不持久化**——
