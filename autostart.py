@@ -297,6 +297,32 @@ def status():
     parts = out.strip().split("|")
     if len(parts) >= 4:
         state, last, code = parts[1], parts[2], parts[3]
-        # 0 = 正常；267009 = 正在运行；其余（如 2147942402）多半是路径或权限
-        return True, "已安装 · 状态=%s · 上次运行=%s · 结果码=%s" % (state, last, code)
+        return True, "已安装 · 状态=%s · 上次运行=%s · 结果码=%s%s" % (
+            state, last, code, _explain_code(state, code))
     return True, out.strip()
+
+
+# 计划任务的 LastTaskResult 常见值（2026-11-26 实测确认）
+_CODE_NOTES = {
+    "0": "（上次正常退出）",
+    "267009": "（正在运行）",
+    # ⚠️ 这个最容易被误读成故障：它表示「新实例被拒绝」，
+    #    而原因通常是 **MultipleInstances=IgnoreNew + 已经有一个实例在跑** —— 完全正常。
+    #    实测：服务在跑（ping 通）、手动 schtasks /run 之后结果码依然是它。
+    "2147946720": "（忽略：已有实例在跑，新实例被 IgnoreNew 拒绝）",
+    "267011": "（还没跑过）",
+    "255": "（任务启动失败，多半是 .bat 写坏了——检查 CRLF 和是否混进了中文）",
+}
+
+
+def _explain_code(state, code):
+    """把 LastTaskResult 翻成人话。**不认识的码不要瞎猜**，留空让人去查。"""
+    c = str(code).strip()
+    note = _CODE_NOTES.get(c)
+    if note:
+        return note
+    # 拒绝/权限类：只在「没在运行」时才值得警惕
+    if c.startswith("214794") and str(state).lower() != "running":
+        return "（非零，且任务没在运行——查命令路径和权限）"
+    return ""
+
