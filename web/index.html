@@ -1,0 +1,4448 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>千里目 · 内容巡检</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root{
+    /* 配色照 DSH 暗色 token 取（dsh-client-ui-theme/design-platform.css）：
+       bg=bluish-950 · panel=neutral-850 · surface=bluish-850 · hover=bluish-800
+       line=neutral-700 · 主文字=bluish-50 · 次要=bluish-300/400 · 更淡=neutral-500
+       原来是 GitHub 那套偏蓝的 var(--bg)/var(--panel)/var(--hover)，和 DSH 不是一个观感。 */
+    --bg:#151517; --panel:#232324; --surface:#2c2c2e; --hover:#353638;
+    --line:#3c3c3d; --fg:#f9fafb; --panel2:#2a2a2c;
+    /* 玻璃感：顶部 1px 内高光 + 外投影——纯深色底上没有背景图可透，靠这两样才“浮”得起来 */
+    --glow:inset 0 1px 0 rgba(255,255,255,.055), 0 6px 20px rgba(0,0,0,.35);
+    --glow-lg:inset 0 1px 0 rgba(255,255,255,.07), 0 18px 48px rgba(0,0,0,.55);
+    --dim:#adb2b8; --dim2:#7f8287; --ok:#3fb950; --bad:#f85149;
+    --warn:#d29922; --link:#58a6ff;
+    color-scheme:dark;   /* 原生控件（下拉弹层/数字箭头/滚动条）跟着变深，不然弹出来是白底 */
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;color:var(--fg);overflow:hidden;
+       /* 极淡的径向渐变——DSH 的背景是图，这里至少别是一笔死黑 */
+       background:radial-gradient(130% 100% at 50% 0%, #1c1c1e 0%, var(--bg) 58%) fixed, var(--bg);
+       display:flex;flex-direction:column;
+       font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+  header{flex:none;display:flex;align-items:center;gap:12px;padding:10px 16px;
+         border-bottom:1px solid var(--line)}
+  header h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.5px}
+  header .dot{width:8px;height:8px;border-radius:50%;background:var(--dim2)}
+  header .dot.on{background:var(--ok)}
+  header .sp{flex:1}
+  /* 一屏布局：左边整条链（可滚），右边对话 */
+  main{flex:1;min-height:0;display:grid;gap:12px;padding:12px 16px;
+       grid-template-columns:minmax(0,1fr)}
+  /* 链：前四步横向一排，最近内容和日志占满整行（原来是竖着一根 5 节的链，每节只放一个控件，大半屏是空的） */
+  .chainflow{min-height:0;overflow:hidden;display:grid;gap:10px;
+             grid-template-columns:repeat(4,minmax(0,1fr));
+             grid-template-rows:auto minmax(0,1fr) auto;align-content:stretch}
+  @media(max-width:1100px){
+    /* 窄窗口：四步从一排变两排。
+       原来只改列数没改行高，而 .chainflow 是 overflow:hidden ——
+       多出来那排**被直接裁掉**（表现为"卡片被压住/看不见"）。
+       现在允许纵向滚动 —— 宁可要滚，也不能让内容消失。
+
+       ⚠️ 还要用 order 把 ③ 挪到四张卡片**之后**：它在 DOM 里排最后、
+       却带 grid-column:1/-1，2 列布局下会插在中间，把 ④⑤ 顶到屏幕外。
+       用户 2026-11-22：「不能让下面那个框格自动下移吗」——就是这个。 */
+    .chainflow{grid-template-columns:repeat(2,minmax(0,1fr));
+               grid-template-rows:auto;
+               overflow-y:auto}
+    .chainflow > .node.wide{order:1}
+    .chainflow > .link.logline{order:2}
+  }
+  @media(max-width:680px){
+    .chainflow{grid-template-columns:minmax(0,1fr);
+               grid-template-rows:auto;
+               overflow-y:auto}
+    .chainflow > .node.wide{order:1}
+    .chainflow > .link.logline{order:2}
+  }
+  .node{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+        box-shadow:var(--glow);padding:8px 12px}
+  .link{height:12px;display:flex;align-items:center;justify-content:center;
+        color:var(--dim2);font-size:12px;flex:none}
+  .link::before{content:"↓"}
+  /* gap 从 8 收到 6、并允许换行（2026-11-25 体检）：
+     ① 数据源那栏有 3 个按钮 + 两个状态文字，1280 宽以下会挤到换行，
+     把「20 个源」挤成两行。缩一点间距能容下；换行是极端窄屏的兜底。 */
+  .nhead{display:flex;align-items:center;gap:6px;font-size:13px;flex-wrap:wrap}
+  .nidx{color:var(--dim2);font-size:12px}
+  .nsum{color:var(--dim2);font-size:11px;font-weight:400}
+  .nbody{margin-top:8px}
+  .nlist{display:flex;flex-direction:column;gap:2px}
+  /* 抓取方向标签 */
+  .kwtag{display:inline-flex;align-items:center;gap:3px;font-size:11px;
+         background:var(--surface);border:1px solid var(--line);border-radius:12px;
+         padding:2px 4px 2px 9px;color:var(--fg)}
+  .kwx{background:none;border:none;color:var(--dim2);cursor:pointer;font-size:13px;
+       line-height:1;padding:0 3px;font-family:inherit}
+  .kwx:hover{color:var(--bad)}
+  /* 方向池：紧凑标签流 */
+  .poolwrap{display:flex;flex-wrap:wrap;gap:5px;margin:2px 0 6px}
+  .pooltag{display:inline-flex;align-items:center;gap:3px;font-size:11px;
+           background:var(--surface);border:1px solid var(--line);border-radius:12px;
+           padding:1px 3px 1px 9px;color:var(--fg)}
+  .pooltag .pname{color:var(--fg)}
+  .pooltag .mini{padding:0 4px;font-size:11px;border:none;background:none}
+  .pooltag .mini:hover{background:none;color:var(--link)}
+  .pooltag.obs{opacity:.6}
+  .pooltag .wbtn{color:var(--dim2);font-size:10px;padding:0 2px}
+  .pooltag .wbtn:hover{color:var(--link)}
+  .pane{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+        box-shadow:var(--glow);padding:12px;display:flex;flex-direction:column;min-height:0}
+  .pane h2{font-size:12px;margin:0 0 8px;color:var(--dim);font-weight:600;
+           flex:none;display:flex;align-items:center;gap:8px}
+  .pane .scroll{flex:1;min-height:0;overflow:auto}
+  /* 弹窗：设置 / B站工具都收在这里，不占主屏 */
+  .modal{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:100;
+         display:flex;align-items:center;justify-content:center;padding:24px}
+  .modal[hidden]{display:none}
+    /* 弹窗内的即时提示：动作在弹窗里做，反馈就得在弹窗里看见 */
+  
+  /* 文件预览要盖在别的弹窗之上（2026-11-24 用户报「显示在下层」）。
+     它可能从「内容详情」里点开，而详情那个 z-index 也是 100 —— DOM 顺序靠后本已够，
+     这里再抬一层，防止以后新增弹窗又把它压住。 */
+  #modal-file{z-index:130}
+.modal .mtip{margin:-4px 0 10px;padding:7px 10px;border-radius:8px;font-size:12px;
+               border:1px solid var(--line);background:var(--surface);color:var(--fg)}
+  .modal .mtip[data-kind=ok]{border-color:#238636;background:#0f2a17;color:#7ee787}
+  .modal .mtip[data-kind=err]{border-color:#8e1519;background:#2d1214;color:#ff7b72}
+  .modal .mtip[data-kind=info]{border-color:#1f6feb;background:#0d1d33;color:#79c0ff}
+.modal .box{width:min(920px,94vw);max-height:88vh;overflow:auto;background:var(--panel);
+              border:1px solid var(--line);border-radius:16px;padding:18px;
+              box-shadow:var(--glow-lg)}
+  /* 标题栏带「保存」，必须钉在弹窗顶上——否则滚到底下改配置时按钮早看不见了 */
+  .modal .box h2{font-size:14px;margin:0 0 12px;display:flex;align-items:center;gap:10px;
+                 position:sticky;top:0;z-index:3;background:var(--panel);
+                 padding:2px 0 10px}
+  .modal .box h2 .sp{flex:1}
+  .srcrow{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:7px;
+          background:var(--panel);border:1px solid var(--line);margin-bottom:6px;
+          font-size:12px;cursor:pointer}
+  .srcrow:hover{background:var(--hover)}
+  .srcrow .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .srcrow .ty{font-size:10px;color:var(--dim2);border:1px solid var(--line);
+              border-radius:4px;padding:1px 5px;flex:none}
+  .srcrow.off{opacity:.45}
+  /* 结果来源标签（本地库 / B站） */
+  .srctag{font-size:10px;padding:1px 6px;border-radius:8px;background:var(--surface);
+          color:var(--dim2);border:1px solid var(--line);white-space:nowrap}
+  .srctag.bili{color:#f48fb1;border-color:rgba(244,143,177,.35)}
+  .bitem .tag{font-size:10px;padding:1px 6px;border-radius:8px;background:var(--surface);
+              color:var(--dim2);border:1px solid var(--line);margin-left:4px}
+  /* B站工具结果列表 */
+  .bitem{display:flex;gap:10px;justify-content:space-between;align-items:baseline;
+         padding:7px 9px;border-bottom:1px solid var(--line);font-size:12px}
+  .bitem a{color:var(--link);text-decoration:none;overflow:hidden;
+           text-overflow:ellipsis;white-space:nowrap}
+  .bitem a:hover{text-decoration:underline}
+  .bitem .meta{color:var(--dim2);font-size:11px;flex:none}
+  .bitem .meta a{color:var(--dim2);text-decoration:none}
+  .bitem .meta a:hover{color:var(--link);text-decoration:underline}
+  .mini{background:var(--surface);border:1px solid var(--line);border-radius:6px;
+        padding:2px 8px;font-size:11px;color:var(--fg);cursor:pointer;font-family:inherit}
+  .mini:hover{background:var(--hover)}
+  /* 最近内容列表 */
+  .itemrow{display:flex;gap:8px;align-items:center;padding:5px 7px;border-radius:6px;
+           font-size:12px;cursor:pointer}
+  .itemrow:hover{background:var(--hover)}
+  /* 未读圆点 / 收藏星（2026-11-23）。固定宽度，有没有标记行都不跳。 */
+  .itemrow .rdot{flex:none;width:12px;text-align:center;font-size:11px;
+                 color:var(--link);line-height:1}
+  .itemrow.is-read .rdot{color:var(--dim2)}
+  /* 已读的行整条压暗一点——扫列表时"没看过的那几条"自己会跳出来 */
+  .itemrow.is-read .ititle{color:var(--dim2)}
+  .tier-dot{flex:none;width:20px;text-align:center;font-size:10px;
+            border-radius:4px;padding:1px 0;border:1px solid var(--line);color:var(--dim2)}
+  .tier-dot.t3{color:var(--ok);border-color:#238636}
+  .tier-dot.t2{color:var(--link)}
+  .tier-dot.t1{color:var(--dim2)}
+  .tier-dot.tq{color:var(--warn);border-color:#5a4a1f}
+  .itemrow .ititle{flex:1;overflow:hidden;min-width:0}
+  /* 有译文时：中文一行、原文一行（原文小一号、更淡），两行都不许顶破高度 */
+  .itemrow .it-zh{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .itemrow .it-orig{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+                    font-size:10px;color:var(--dim2);line-height:1.3}
+  .itemrow .isrc{flex:none;color:var(--dim2);font-size:10px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+  button{background:var(--surface);color:var(--fg);border:1px solid var(--line);
+         border-radius:7px;padding:7px 14px;font-size:13px;cursor:pointer}
+  button:hover{background:var(--hover)}
+  button.primary{background:#238636;border-color:#2ea043}
+  button.primary:hover{background:#2ea043}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  textarea{width:100%;min-height:300px;background:var(--bg);color:var(--fg);
+           border:1px solid var(--line);border-radius:8px;padding:10px;
+           font:12px/1.6 Consolas,monospace;resize:vertical}
+  pre{margin:0;background:var(--bg);border:1px solid var(--line);border-radius:8px;
+      padding:10px;font:12px/1.6 Consolas,monospace;overflow:auto;max-height:340px}
+  .tiers{display:flex;gap:14px;margin-bottom:12px}
+  .tier{flex:1;background:var(--bg);border:1px solid var(--line);border-radius:8px;
+        padding:6px;text-align:center;cursor:pointer;
+        transition:border-color .15s,background .15s}
+  /* 三个评分卡片兼作筛选按钮：点了只看这一档，再点一次取消 */
+  .tier:hover{border-color:var(--dim2)}
+  .tier.on{border-color:var(--link);background:rgba(31,111,235,.10);
+           box-shadow:inset 0 0 0 1px var(--link);font-weight:600}
+  .tier b{display:block;font-size:18px;line-height:1.2}
+  .tier span{font-size:11px;color:var(--dim2)}
+  /* 最近内容的筛选条 */
+  .filtbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 6px}
+  .fseg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+  .fseg button{background:var(--panel);border:none;border-right:1px solid var(--line);
+               border-radius:0;padding:3px 9px;font-size:11px;color:var(--dim2);
+               font-family:inherit;cursor:pointer}
+  .fseg button:last-child{border-right:none}
+  .fseg button:hover{background:var(--hover);color:var(--fg)}
+  .fseg button.on{background:#1f6feb;color:#fff;font-weight:600;box-shadow:inset 0 -2px 0 rgba(255,255,255,.35)}
+  .filtbar select{font-size:11px;padding:3px 7px}
+  .fcount{margin-left:auto;color:var(--dim2);font-size:11px;font-variant-numeric:tabular-nums}
+  /* ② 的方向摘要：只读小 chip。删除/调权重的入口只在弹窗里，主屏不给删，免得误删 */
+  .dirchips{display:flex;gap:4px;flex:1;min-width:0;overflow:hidden;align-items:center}
+  .dchip{font-size:10px;padding:1px 7px;border-radius:9px;background:var(--surface);
+         border:1px solid var(--line);color:var(--dim);white-space:nowrap;flex:none;
+         max-width:96px;overflow:hidden;text-overflow:ellipsis}
+  /* 选中态必须一眼看出来：原来只改文字色和边框色，暗底上几乎没差别，
+     用户会以为「全都是点亮的」，搞不清点亮代表选中还是可点（2026-11-22）。 */
+  .dchip.w{background:rgba(31,111,235,.22);color:#cfe3ff;
+           border-color:rgba(31,111,235,.75);font-weight:600}
+  /* 卡片里的小下拉：卡片只有 280px 宽，得比 .mini 再紧一档 */
+  .minisel{font-size:10px;padding:1px 3px;flex:none;max-width:86px;
+           background:var(--panel);color:var(--fg);border:1px solid var(--line);
+           border-radius:5px;font-family:inherit;cursor:pointer}
+  /* 自动跑的运行状态块：开关在顶栏，这里只报数 */
+  .autostate{margin:0 0 10px;padding:8px 10px;border:1px solid var(--line);
+             border-radius:8px;background:var(--bg);font-size:12px;line-height:1.75;
+             font-variant-numeric:tabular-nums}
+  .autostate b{color:var(--fg)}
+  .autostate .row{display:flex;gap:18px;flex-wrap:wrap;margin:0 0 3px}
+  .msg{margin-bottom:8px;padding:8px 10px;border-radius:8px;font-size:13px}
+  .msg.ok{background:#0f2a17;color:#7ee787}
+  .msg.err{background:#2d1214;color:#ffa198}
+  .msg.info{background:var(--bg);color:var(--dim)}
+  .chatlog{max-height:320px;overflow:auto;background:var(--bg);border:1px solid var(--line);
+           border-radius:8px;padding:10px;margin-bottom:10px}
+  .bubble{margin-bottom:8px;padding:8px 12px;border-radius:10px;font-size:13px;
+          white-space:pre-wrap;word-break:break-word;max-width:88%}
+  .bubble.user{background:rgba(31,111,235,.14);border:1px solid rgba(31,111,235,.4);
+               margin-left:auto;color:var(--fg)}
+  .bubble.bot{background:var(--surface);border:1px solid var(--line)}
+  .bubble.err{background:#2d1214;border:1px solid rgba(248,81,73,.35);color:#ffa198}
+  .bubble .who{font-size:11px;color:var(--dim2);display:block;margin-bottom:2px}
+  .bubble.change{background:rgba(63,185,80,.12);border:1px solid rgba(63,185,80,.35);
+                 color:#7ee787;font-family:Consolas,monospace;font-size:12px}
+  .bubble.ok{background:rgba(63,185,80,.10);border:1px solid rgba(63,185,80,.32);color:#7ee787}
+  .bubble.info{background:var(--bg);border:1px solid var(--line);color:var(--dim)}
+  #chatinput{flex:1;background:var(--bg);color:var(--fg);border:1px solid var(--line);
+             border-radius:7px;padding:8px 10px;font-size:13px;min-width:220px;
+             font-family:inherit}
+  /* 模型选择器放输入框右下角，挨着发送按钮（参考 DSH） */
+  .chat-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px}
+  /* 模型选择器：搜索 + 提供方分组 + 右侧说明（参考 DSH 的模型菜单） */
+  .modelpick{position:relative}
+  /* 数据源模板列表：限高 + 内部滚动。
+     22 个模板全铺开会把「编辑区」推到很下面，看着像「数据源设置在最后面」。
+     限高之后编辑区紧跟在它下面，不用滚很远。 */
+  #tplbox{max-height:30vh;overflow:auto}
+  #modelbtn{background:var(--panel);border:1px solid var(--line);border-radius:7px;
+            padding:6px 10px;font-size:12px;color:var(--fg);cursor:pointer;font-family:inherit}
+  #modelbtn:hover{background:var(--hover)}
+  #modelbtn .caret{color:var(--dim2);margin-left:4px}
+  /* 面板用 `position:fixed`，位置由 JS 按「是哪个按钮打开的」算（2026-11-23）：
+     顶栏的模型 chip 和对话面板的模型按钮**共用同一个面板**——一份列表，不会出现两处不一致。 */
+  .modelpanel{position:fixed;width:340px;max-height:380px;
+              overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;
+              box-shadow:0 12px 32px rgba(0,0,0,.55);z-index:9999;padding:8px}
+  .modelpanel[hidden]{display:none}
+  /* 设置弹窗里的模型面板：**从按钮右边展开**。
+     三条路都试过：向上浮 → 盖上面的行；向下浮 → 盖下面的行；顺着文档流 → 把整个弹窗撑高。
+     往右边放既占不到垂直空间、也不遮任何一行（那一侧本来就空着）。 */
+  /* 设置弹窗里的模型面板：**`position:fixed` 浮在最上层**，位置由 JS 按按钮算。
+     之前是 `absolute` 挂在弹窗里——弹窗自己有 `overflow:auto`，面板超出底边就被裁掉。
+     改成 fixed 后它相对视口定位、不受弹窗裁剪，也不会撑高弹窗。 */
+  #cfgform .modelpanel{position:fixed;left:0;top:0;right:auto;bottom:auto;
+                       width:340px;max-height:340px;z-index:200}
+  /* 按钮文字左对齐，和旁边的 select 看起来一致（原来居中，视觉上像「位置不同」） */
+  #cfgform .modelpick > button{text-align:left}
+  .modelpanel input{width:100%;box-sizing:border-box;background:var(--bg);color:var(--fg);
+                    border:1px solid var(--line);border-radius:6px;padding:6px 8px;
+                    font-size:12px;margin-bottom:6px;font-family:inherit}
+  .mgroup-title{font-size:11px;color:var(--dim2);padding:7px 8px 4px}
+  .mrow{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;
+        cursor:pointer;font-size:13px}
+  .mrow:hover{background:var(--hover)}
+  .mrow .tick{width:14px;color:var(--ok);flex:none}
+  .mrow .name{flex:1;color:var(--fg)}
+  .mrow .desc{font-size:11px;color:var(--dim2);flex:none}
+  .mrow.cur .name{font-weight:600}
+  /* ── 配置表单：不让人直接看 JSON ── */
+  .grp{border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:10px;background:var(--bg)}
+  .grp h3{font-size:12px;margin:0 0 8px;color:var(--dim);font-weight:600}
+  .f{display:flex;align-items:center;gap:8px;margin-bottom:7px;flex-wrap:wrap}
+  .f label{min-width:92px;color:var(--dim);font-size:12px}
+  .f input,.f select{background:var(--panel);color:var(--fg);border:1px solid var(--line);
+                     border-radius:6px;padding:5px 8px;font-size:13px;font-family:inherit}
+  /* 不在 .f 里的下拉（数据源、源选择）也要深色——浏览器默认是白底，跟界面两个画风 */
+  select{background:var(--panel);color:var(--fg);border:1px solid var(--line);
+         border-radius:6px;padding:5px 8px;font-size:13px;font-family:inherit}
+  select option{background:var(--panel);color:var(--fg)}
+  select optgroup{background:var(--panel);color:var(--dim)}
+  select optgroup option{color:var(--fg)}
+  .f input[type=number]{width:92px}
+  .src{border:1px solid var(--line);border-radius:7px;padding:8px;margin-bottom:8px;background:var(--panel)}
+  .src-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:7px}
+  .src-body{display:flex;gap:8px;flex-wrap:wrap}
+  .src input{background:var(--bg);color:var(--fg);border:1px solid var(--line);
+             border-radius:6px;padding:5px 8px;font-size:13px;font-family:inherit}
+  .src input[data-k=name]{width:130px}
+  .src input[data-k=url],.src input[data-k=keyword]{flex:1;min-width:170px}
+  .src input[type=number]{width:70px}
+  button.del{background:#3d1418;border-color:#5a1f24;padding:4px 10px}
+  /* 折叠分组：默认只展开「数据源」 */
+  details.grp summary{cursor:pointer;font-size:12px;color:var(--dim);font-weight:600;
+    list-style:none;outline:none;user-select:none}
+  details.grp summary::-webkit-details-marker{display:none}
+  details.grp summary::before{content:"▸ ";color:var(--dim2)}
+  details.grp[open] summary::before{content:"▾ "}
+  details.grp[open] summary{margin-bottom:8px}
+  /* 能力开关：按钮既是开关也是状态 */
+  .caps{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+  .cap{font-size:11px;padding:3px 8px;border-radius:6px;border:1px solid var(--line);
+       color:var(--dim2);background:var(--surface)}
+  .cap.on{background:#0f2a17;color:#7ee787;border-color:#238636;font-weight:600}
+  .cap.off{color:var(--dim2)}
+  .sw{background:var(--surface);border:1px solid var(--line);border-radius:14px;
+      padding:3px 11px;font-size:11px;color:var(--dim2);cursor:pointer;font-family:inherit}
+  .sw:hover{background:var(--hover)}
+  .sw.on{background:#0f2a17;color:#7ee787;border-color:#238636;font-weight:600}
+  .sw.bad{background:#2d1214;color:#ffa198;border-color:#5a1f24}
+  .sw.busy{opacity:.5;cursor:wait}
+  /* 开关 + 齿轮：左半切换，右半进设置 */
+  .sw-wrap{display:inline-flex;align-items:stretch}
+  .sw-wrap .sw{border-radius:14px 0 0 14px;border-right:1px solid rgba(255,255,255,.08)}
+  .swgear{background:var(--surface);border:1px solid var(--line);border-left:none;
+          border-radius:0 14px 14px 0;padding:0 7px;font-size:10px;
+          color:var(--dim2);cursor:pointer;font-family:inherit;line-height:1}
+  .swgear:hover{background:var(--surface);color:var(--fg)}
+  /* 数据源模板选择 */
+  .tpl{display:flex;gap:8px;align-items:center;padding:5px 8px;border-radius:6px;
+       border:1px solid var(--line);margin-bottom:4px;cursor:pointer;font-size:12px}
+  .tpl:hover{background:var(--hover)}
+  .tpl .tn{flex:1}
+  .tpl .tt{font-size:10px;color:var(--dim2);border:1px solid var(--line);
+           border-radius:4px;padding:0 5px;flex:none}
+  .tpl .tu{font-size:10px;color:var(--dim2);flex:none;max-width:200px;
+           overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* 数据源自绘下拉：原生 select 的展开列表只能走系统样式，跟暗色主题不搭 */
+  .ddown{position:relative;flex:1;min-width:0}
+  .ddbtn{width:100%;display:flex;align-items:center;gap:8px;background:var(--bg);
+         border:1px solid var(--line);border-radius:7px;padding:6px 10px;font-size:12px;
+         color:var(--fg);cursor:pointer;font-family:inherit;text-align:left}
+  .ddbtn:hover{background:var(--panel)}
+  .ddcur{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ddcaret{color:var(--dim2);font-size:10px;flex:none}
+  .ddlist{position:absolute;z-index:60;left:0;width:min(560px,100%);top:calc(100% + 4px);max-height:340px;
+          overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;
+          padding:4px;box-shadow:inset 0 1px 0 rgba(255,255,255,.06), 0 10px 28px rgba(0,0,0,.55)}
+  .ddgrp{font-size:10px;color:var(--dim2);padding:6px 8px 3px}
+  .dditem{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;
+          font-size:12px;color:var(--fg);cursor:pointer;white-space:nowrap;overflow:hidden}
+  .dditem:hover{background:var(--hover)}
+  .dditem .ddname{flex:1;overflow:hidden;text-overflow:ellipsis}
+  .dditem .ddtag{font-size:10px;color:var(--dim2);border:1px solid var(--line);
+                 border-radius:4px;padding:0 5px;flex:none}
+  .dditem .ddtag.need{color:#d29922;border-color:#5a4415}
+  #srcfill-in{background:var(--bg);color:var(--fg);border:1px solid var(--line);
+              border-radius:7px;padding:6px 10px;font-size:12px;font-family:inherit}
+  #srcfill-in:focus{outline:none;border-color:#1f6feb}
+  .ddlist::-webkit-scrollbar{width:8px}
+  .ddlist::-webkit-scrollbar-thumb{background:#30363d;border-radius:4px}
+  .ddlist::-webkit-scrollbar-thumb:hover{background:#3d444d}
+  .ddlist::-webkit-scrollbar-track{background:transparent}
+  /* 流水线：抓取 → 评级 → 写笔记，每步可调可跑 */
+  .chain{display:flex;align-items:stretch;gap:6px;flex:none;margin-bottom:10px}
+  .step{flex:1;background:var(--bg);border:1px solid var(--line);border-radius:8px;
+        padding:7px 6px;text-align:center}
+  .step .sn{font-size:11px;color:var(--dim);margin-bottom:3px}
+  .step .ss{font-size:10px;color:var(--dim2);margin-bottom:5px;min-height:14px;
+            overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .step .sb{display:flex;gap:4px;justify-content:center}
+  .arrow{display:flex;align-items:center;color:var(--dim2);font-size:12px;flex:none}
+  .sdir{width:100%;background:var(--panel);color:var(--fg);border:1px solid var(--line);
+        border-radius:5px;font-size:11px;padding:3px 6px;
+        font-family:inherit;cursor:pointer}
+  footer{padding:10px 20px 24px;color:var(--dim2);font-size:12px;text-align:center}
+  /* ── 网格链：占整行的节点 / 去掉连接线 ── */
+  .chainflow > .node.wide{grid-column:1 / -1;display:flex;flex-direction:column;min-height:0}
+  .chainflow > .node.wide > #items{flex:1;min-height:0}
+  .chainflow > .link{display:none}
+  .chainflow > .link.logline{display:flex;grid-column:1 / -1;height:auto;margin-top:2px}
+  /* ── 对话：右下角悬浮，不常驻占屏 ── */
+  #chatpane{position:fixed;right:16px;bottom:16px;width:min(400px,calc(100vw - 32px));
+            height:min(72vh,640px);z-index:80}
+  #chatpane[hidden]{display:none}
+  #chatpane h2 .sp{flex:1}
+  /* 慢请求提示条（2026-11-24）：放在**顶栏中间那块空白**。
+     原来 `top:56px` 会压在「③ 评级」卡片的标题行上（截图确认过）；
+     顶栏左是状态+版本+开关、右是模型+三个按钮，中间本来就空着。 */
+  #busybar{position:fixed;top:9px;left:50%;transform:translateX(-50%);z-index:95;
+           background:var(--panel);border:1px solid var(--line);border-radius:99px;
+           padding:3px 12px;font-size:11px;color:var(--fg);
+           box-shadow:0 4px 14px rgba(0,0,0,.4);pointer-events:none;
+           max-width:34vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #busybar[hidden]{display:none}
+  #chatfab{position:fixed;right:16px;bottom:16px;z-index:79;height:48px;padding:0 20px;
+           border-radius:24px;font-size:13px;background:#1f6feb;border-color:#388bfd;
+           box-shadow:var(--glow-lg)}
+  /* 顶栏的模型 chip：和能力标签同款外观，但可点 */
+  .caps-chip{background:var(--surface);border:1px solid var(--line);color:var(--fg);
+             font-size:11px;padding:3px 9px;border-radius:99px;cursor:pointer;
+             font-family:inherit;line-height:1.4}
+  .caps-chip:hover{background:var(--hover)}
+  #chatfab:hover{background:#2b7cf5}
+  #chatfab[hidden]{display:none}
+</style>
+</head>
+<body>
+
+<!-- 慢请求的轻提示（2026-11-24）。**只对超过 300ms 的请求出现**，
+     快的（存配置、标已读）不闪。后台轮询（ping / progress）用 nobusy 关掉。 -->
+<div id="busybar" hidden></div>
+
+<header>
+  <span class="dot" id="dot"></span>
+  <h1>千里目</h1>
+  <span style="color:var(--dim2);font-size:12px" id="ver"></span>
+  <div id="caps" class="caps" style="margin:0"></div>
+  <span class="sp"></span>
+  <!-- 当前总体模型（2026-11-23 用户：「在主界面好像不太直观」）：
+       以前只在对话面板右下角显示，而对话面板默认收起 → 主界面看不到用的是什么模型。
+       这里放一个只读 chip，点它 = 打开对话面板并展开模型选择，不另做一份列表。 -->
+  <button id="modelchip" class="caps-chip" title="当前总体模型（点它换模型）"
+          style="display:flex;align-items:center;gap:5px;max-width:230px">
+    <span style="color:var(--dim2)">模型</span>
+    <b id="modelchipname" style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">…</b>
+  </button>
+  <!-- 只有长操作在跑时才出现（2026-11-24）。原来「取消」只挂在对话气泡里，
+       而对话面板默认收起 —— 等于用户想停的时候找不到任何入口。 -->
+  <button id="btn-stop" style="display:none;color:var(--bad);border-color:var(--bad)">■ 停止</button>
+  <button id="btn-tools">搜内容</button>
+  <button id="btn-settings">设置</button>
+  <button id="btn-refresh">刷新</button>
+</header>
+
+<main>
+  <section class="chainflow">
+    <!-- ① 数据源 -->
+    <div class="node">
+      <div class="nhead"><span class="nidx">①</span><b>数据源</b>
+        <span class="nsum" id="sfetch">—</span>
+        <!-- 上次抓取的真实结果（2026-11-24）。「20 个源」是**配置里启用几个**，
+             不是**实际抓到几个**——代理挂的时候 20 个全失败，界面上一点看不出来。 -->
+        <span id="sfetchres" style="font-size:11px;color:var(--dim2);cursor:default"
+              title="上次抓取的结果"></span>
+        <span class="sp"></span>
+        <!-- 主界面直接抓取（2026-11-25 加）：原来「▶ 抓取」只藏在设置弹窗里，
+             想抓一次得先进设置。临时抓 = 给 mid / 关键词就抓，不写进配置。 -->
+        <button class="mini" id="btn-fetch-main" title="抓取所有启用的源（零成本，不花钱）">▶ 抓</button>
+        <button class="mini" id="btn-adhoc" title="临时抓一个 UP 主或关键词（不改配置）">⚡ 临时</button>
+        <button class="mini" data-cfg="src" title="调数据源">⚙</button>
+      </div>
+      <div class="nbody row" style="margin:0">
+        <div class="ddown" id="srcdd">
+          <button type="button" class="ddbtn" id="srcdd-btn" title="选一个源看概况；要改点 ⚙">
+            <span class="ddcur" id="srcdd-cur">选一个源</span><span class="ddcaret">▾</span>
+          </button>
+          <div class="ddlist" id="srcdd-list" hidden></div>
+        </div>
+        <span id="srcmeta" style="color:var(--dim2);font-size:11px;flex:none"></span>
+      </div>
+      <div class="nbody row" id="srcfill" style="margin:6px 0 0;display:none">
+        <input id="srcfill-in" style="flex:1" autocomplete="off">
+        <button class="mini" id="srcfill-ok" type="button">添加</button>
+        <button class="mini" id="srcfill-no" type="button">取消</button>
+      </div>
+    </div>
+    <div class="link"></div>
+
+    <!-- ② 抓取方向（详细设置在次级界面里） -->
+    <div class="node">
+      <div class="nhead"><span class="nidx">②</span><b>抓取方向</b>
+        <span class="nsum" id="sdircount">—</span><span class="sp"></span>
+        <button class="mini" id="btn-opendir" title="管理方向池">⚙</button>
+      </div>
+      <div class="nbody row" id="sdirbody" style="margin:6px 0 0">
+        <div class="dirchips" id="sdirchips"></div>
+        <span id="sdirmore" style="color:var(--dim2);font-size:11px;flex:none"></span>
+      </div>
+    </div>
+    <div class="link"></div>
+
+    <!-- ③ 评级 -->
+    <div class="node">
+      <div class="nhead"><span class="nidx">③</span><b>评级</b>
+        <span class="nsum" id="sjudge">—</span><span class="sp"></span>
+        <button class="mini" data-cfg="judge" title="调评级">⚙</button>
+      </div>
+      <div class="nbody row" style="margin:0">
+        <span style="color:var(--dim2);font-size:11px;flex:1">打 3/2/1 分 + 一句理由（花钱）</span>
+        <button class="mini" id="btn-judge" title="只跑评级">▶ 评级</button>
+      </div>
+    </div>
+    <div class="link"></div>
+
+    <!-- ④ 写笔记 -->
+    <div class="node">
+      <div class="nhead"><span class="nidx">④</span><b>写笔记</b>
+        <span class="nsum" id="swrite">—</span><span class="sp"></span>
+        <button class="mini" data-cfg="output" title="调输出目录">⚙</button>
+      </div>
+      <div class="nbody" style="margin:6px 0 0;display:flex;gap:5px;align-items:center;flex-wrap:nowrap">
+        <!-- 「下原文件」和「转写」都是**给写笔记准备素材**，所以都放这一栏（2026-11-24）。
+             用户问「下载原文件放排头好还是转写集成到写笔记好」——
+             答：都不放排头。排头是「数据源」（输入），这两个是「产出侧的准备」，
+             和写笔记是同一件事的三个环节。转写原来只在设置里有开关，
+             界面上根本看不到它开没开，用户没法判断「这条为什么没转写」。 -->
+        <select id="fdlvideo" class="minisel" title="要不要把原文件存到本地（B站视频、其他直链的 PDF/音频/图片；只存评分达标的）">
+          <option value="0">不下载</option>
+          <option value="1">下原文件</option>
+        </select>
+        <button class="mini" id="btn-video-cfg" title="下载原文件的详细设置：门槛、方向、目录、单文件上限"
+                style="padding:1px 5px;font-size:10px;flex:none">⚙</button>
+        <select id="fasr" class="minisel" title="把视频/音频转成文字，并进笔记（只有够格的才转，门槛在设置里）">
+          <option value="0">不转写</option>
+          <option value="1">转写</option>
+        </select>
+        <button class="mini" id="btn-asr-cfg" title="转写的详细设置：模型、门槛、每轮最多几条"
+                style="padding:1px 5px;font-size:10px;flex:none">⚙</button>
+        <span id="snotespath" style="color:var(--dim2);font-size:10px;flex:1;min-width:0;
+              overflow:hidden;text-overflow:ellipsis;white-space:nowrap">—</span>
+      </div>
+    </div>
+    <div class="link"></div>
+
+    <!-- ⑤ 内容 -->
+    <div class="node wide">
+      <div class="nhead"><span class="nidx">⑤</span><b>最近内容</b>
+        <span class="nsum">数字是评分 · <b>—</b> 表示还没评 · 点一行看详情</span><span class="sp"></span>
+        <button class="mini" id="btn-run" title="整条链跑一遍">跑一轮</button>
+      </div>
+      <div class="tiers" style="margin:8px 0 6px">
+        <div class="tier" data-tier="3" title="点一下只看 3 档"><b id="t3" style="color:var(--ok)">0</b><span>条深度内容</span></div>
+        <div class="tier" data-tier="2" title="点一下只看 2 档"><b id="t2" style="color:var(--link)">0</b><span>条值得看</span></div>
+        <div class="tier" data-tier="1" title="点一下只看 1 档"><b id="t1" style="color:var(--dim2)">0</b><span>条速览</span></div>
+      </div>
+      <div class="filtbar">
+        <div class="fseg" id="ftier">
+          <button type="button" data-tier="all" class="on">全部</button>
+          <button type="button" data-tier="3">3 深度</button>
+          <button type="button" data-tier="2">2 值得看</button>
+          <button type="button" data-tier="1">1 速览</button>
+          <button type="button" data-tier="0">未评</button>
+          <!-- 两个「不是档位」的视角（2026-11-23）：和上面几个互斥，
+               点它就等于「我只想看没读过的 / 只想看收藏的」。 -->
+          <button type="button" data-tier="unread" title="只看还没读过的">• 未读</button>
+          <button type="button" data-tier="star" title="只看收藏的">★ 收藏</button>
+        </div>
+        <select id="fsrc" title="按来源筛" style="max-width:150px"></select>
+        <select id="fdays" title="按时间筛">
+          <option value="0">全部时间</option>
+          <option value="1">今天</option>
+          <option value="3">近 3 天</option>
+          <option value="7">近 7 天</option>
+          <option value="30">近 30 天</option>
+        </select>
+        <select id="fsort" title="排序方式">
+          <option value="ts-desc">最新在前</option>
+          <option value="ts-asc">最早在前</option>
+          <option value="tier-desc">评分高→低</option>
+          <option value="tier-asc">评分低→高</option>
+          <option value="src">按来源</option>
+        </select>
+        <span class="fcount" id="fcount"></span>
+      </div>
+      <div id="items" class="nlist" style="overflow:auto"></div>
+    </div>
+    <div class="link logline">
+      <pre id="log" style="font-size:11px;color:var(--dim2);margin:0;background:none;border:none;padding:0">就绪</pre>
+    </div>
+  </section>
+
+  <aside class="pane" id="chatpane" hidden>
+    <h2>对话<span class="sp"></span><button class="mini" id="btn-chat-close">收起</button></h2>
+    <div class="chatlog" id="chatlog" style="flex:1;min-height:0;max-height:none">
+      <div class="bubble bot"><span class="who">千里目</span>在。抓取、评级、改配置都可以直接问。</div>
+    </div>
+    <div class="row" style="flex:none;margin:8px 0 0">
+      <input id="chatinput" placeholder="说点什么…（回车发送）">
+    </div>
+    <div class="chat-actions" style="flex:none">
+      <div class="modelpick" id="modelpick">
+        <button id="modelbtn" title="总体模型">DeepSeek-V4.1-Flash <span class="caret">▾</span></button>
+        <div class="modelpanel" id="modelpanel" hidden>
+          <input id="modelsearch" placeholder="搜索模型" spellcheck="false">
+          <div id="modellist"></div>
+        </div>
+      </div>
+      <button class="primary" id="btn-chat">发送</button>
+    </div>
+  </aside>
+</main>
+
+<button id="chatfab" title="打开对话">💬 对话</button>
+
+<!-- 设置：所有配置收在这里，不占主屏 -->
+<div class="modal" id="modal-settings" hidden>
+  <div class="box">
+    <h2>设置<span class="sp"></span>
+      <span style="color:var(--dim2);font-size:11px;margin-right:8px">改动即保存</span>
+      <button id="btn-reload">重新读取</button>
+      <button id="btn-settings-close">关闭</button>
+    </h2>
+    <div id="cfgform"><span style="color:var(--dim2)">读取中…</span></div>
+    <details style="margin-top:6px">
+      <summary style="cursor:pointer;color:var(--dim2);font-size:12px">高级：原始 JSON（一般不用动）</summary>
+      <textarea id="cfg" spellcheck="false" style="min-height:180px;margin-top:8px"></textarea>
+      <div class="row" style="margin-top:8px"><button id="btn-save-raw">应用 JSON</button>
+        <span style="color:var(--dim2);font-size:11px;margin-left:8px">这一段要手写 JSON，编辑中间不能存（会坏），所以只有它是手动「应用」</span></div>
+    </details>
+  </div>
+</div>
+
+<!-- 搜内容：B站 即时搜 + 本地账本，热门/排行是 B站 独有（巡检替代不了） -->
+<div class="modal" id="modal-tools" hidden>
+  <div class="box">
+    <h2>搜内容<span class="sp"></span><button id="btn-tools-close">关闭</button></h2>
+    <div id="toolsbody" style="color:var(--dim2);font-size:12px">读取中…</div>
+  </div>
+</div>
+
+<!-- 抓取方向：次级界面，详细操作全在这里 -->
+<div class="modal" id="modal-dir" hidden>
+  <div class="box" style="width:min(640px,92vw)">
+    <h2>抓取方向<span class="sp"></span><button id="btn-dir-close">关闭</button></h2>
+
+    <div id="dirkw" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px"></div>
+
+    <div class="nsum" style="margin:4px 0 4px">方向池</div>
+    <div id="poollist" style="max-height:34vh;overflow:auto"></div>
+
+    <div style="margin-top:10px">
+      <div class="row" style="margin:0 0 8px">
+        <input id="newname" placeholder="方向名" style="width:110px">
+        <input id="newkws" placeholder="关键词，逗号分隔" style="flex:1">
+        <button class="mini" id="btn-adddir">加入候选池</button>
+      </div>
+      <div id="dirhint" style="min-height:16px;font-size:11px;margin:2px 0 0"></div>
+      <div class="row" style="margin:0;flex-wrap:wrap;gap:6px">
+        <label style="color:var(--dim2);font-size:11px">连续</label>
+        <input id="rulemote" type="number" style="width:56px" min="1"> 轮零产出降级
+        <label style="color:var(--dim2);font-size:11px;margin-left:8px">候选池</label>
+        <input id="rulepromote" type="number" style="width:56px" min="1"> 篇转正
+      </div>
+      <div class="row" style="margin:6px 0 0;flex-wrap:wrap;gap:6px">
+        <label style="color:var(--dim2);font-size:11px">观察池</label>
+        <input id="ruleretire" type="number" style="width:56px" min="1"> 轮零产出就停用
+      </div>
+    </div>
+
+    <details class="grp" style="margin-top:10px;padding:8px 10px">
+      <summary style="font-size:11px;color:var(--dim);cursor:pointer">自动调整（软件自己算；下面的阈值都能改）</summary>
+
+      <div class="nsum" style="margin:8px 0 4px">方向：让池子参与抓取</div>
+      <div class="row" style="flex-wrap:wrap;gap:6px;margin:0 0 6px">
+        <label style="color:var(--dim2);font-size:11px;display:flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="autodirs"> 主池的方向自动补进每一轮
+        </label>
+      </div>
+      <div class="row" style="flex-wrap:wrap;gap:6px;margin:0 0 6px">
+        <label style="color:var(--dim2);font-size:11px">每轮最多补</label>
+        <input id="autodirsmax" type="number" style="width:56px" min="0">
+        <label style="color:var(--dim2);font-size:11px">个方向，每个方向取</label>
+        <input id="autodirsper" type="number" style="width:56px" min="1">
+        <label style="color:var(--dim2);font-size:11px">个搜索词</label>
+      </div>
+      <div id="autodirhint" style="font-size:11px;color:var(--dim2);margin:0 0 4px"></div>
+
+      <div class="nsum" style="margin:10px 0 4px">来源：按产出率自动调配额</div>
+      <div class="row" style="flex-wrap:wrap;gap:6px;margin:0 0 6px">
+        <label style="color:var(--dim2);font-size:11px">产出率 ≥</label>
+        <input id="srcboost" type="number" style="width:56px" min="1" max="100">
+        <label style="color:var(--dim2);font-size:11px">% → 配额 ×1.5（要跑满</label>
+        <input id="srcboostruns" type="number" style="width:52px" min="1">
+        <label style="color:var(--dim2);font-size:11px">轮）</label>
+      </div>
+      <div class="row" style="flex-wrap:wrap;gap:6px;margin:0 0 6px">
+        <label style="color:var(--dim2);font-size:11px">产出率 &lt;</label>
+        <input id="srchalve" type="number" style="width:56px" min="0" max="100">
+        <label style="color:var(--dim2);font-size:11px">% → 配额 ÷2（要跑满</label>
+        <input id="srchalveruns" type="number" style="width:52px" min="1">
+        <label style="color:var(--dim2);font-size:11px">轮）</label>
+      </div>
+      <div class="row" style="flex-wrap:wrap;gap:6px;margin:0 0 6px">
+        <label style="color:var(--dim2);font-size:11px">连续</label>
+        <input id="srcretire" type="number" style="width:56px" min="1">
+        <label style="color:var(--dim2);font-size:11px">轮零产出 → 停用；两次调整至少隔</label>
+        <input id="srccool" type="number" style="width:56px" min="1">
+        <label style="color:var(--dim2);font-size:11px">小时</label>
+      </div>
+      <div style="font-size:11px;color:var(--dim2);margin:2px 0 0">
+        冷却不能省：加成之后产出率会被摊薄，没冷却就会「加成→摊薄→降回→又加」来回抖。
+        断网不算零产出（抓不到时账本没有记录），所以不会因为一晚上连不上就把好源停掉。
+      </div>
+    </details>
+
+    <div style="border-top:1px solid var(--line);margin:14px 0 8px"></div>
+    <div class="row" style="margin:0 0 8px">
+      <label style="color:var(--dim2);font-size:11px;min-width:34px">代理</label>
+      <input id="fproxy" style="flex:1" placeholder="http://127.0.0.1:10808（留空=直连）">
+    </div>
+    <div class="row" style="margin:0 0 12px">
+      <label style="color:var(--dim2);font-size:11px;min-width:34px">超时</label>
+      <input id="ftimeout" type="number" style="width:72px" min="5"> 秒
+      <label style="color:var(--dim2);font-size:11px;margin-left:10px">重试</label>
+      <input id="fretries" type="number" style="width:60px" min="0"> 次
+    </div>
+    <div class="row" style="margin:0">
+      <button class="primary" id="btn-fetch">▶ 抓取</button>
+    </div>
+  </div>
+</div>
+
+<!-- 临时抓取（2026-11-25）：给 UP mid 或关键词就抓，**不写进配置**。
+     走 POST /api/fetch 的 adhoc 参数（后端 fetch.py 的 _append_adhoc，
+     照「方向·<关键词>」那套临时源模式做的）。 -->
+<div class="modal" id="modal-adhoc" hidden>
+  <div class="box" style="width:min(520px,92vw)">
+    <h2>临时抓取<span class="sp"></span><button id="btn-adhoc-close">关闭</button></h2>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <div class="f"><label style="color:var(--dim2);font-size:12px">UP 主 mid</label>
+        <input id="adhoc-mid" placeholder="数字，如 276526075（和下面关键词二选一）" style="flex:1"></div>
+      <div class="f"><label style="color:var(--dim2);font-size:12px">或 搜索关键词</label>
+        <input id="adhoc-kw" placeholder="如 大肥鱼github每日推荐" style="flex:1"></div>
+      <div class="f"><label style="color:var(--dim2);font-size:12px">最多抓</label>
+        <input id="adhoc-quota" type="number" value="9999" style="width:100px">
+        <label style="color:var(--dim2);font-size:12px;margin-left:8px">最近</label>
+        <input id="adhoc-days" type="number" value="0" style="width:76px">
+        <span style="color:var(--dim2);font-size:11px;margin-left:4px">天（0 = 不限）</span></div>
+      <div class="row" style="margin:0">
+        <span id="adhoc-msg" style="color:var(--dim2);font-size:11px;flex:1">抓完会自动进队列，去 ③ 评级那边判档</span>
+        <button class="primary" id="btn-adhoc-go">开始抓取</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 手动新增转写模型：模型名 + 接口地址 + key，三样一起填 -->
+<div class="modal" id="modal-asradd" hidden>
+  <div class="box" style="width:min(540px,92vw)">
+    <h2>新增转写模型<span class="sp"></span><button id="btn-asradd-close">关闭</button></h2>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <div class="f"><label style="color:var(--dim2);font-size:12px">模型名</label>
+        <input id="asradd-model" placeholder="whisper-1 / FunAudioLLM/SenseVoiceSmall" style="flex:1"></div>
+      <div class="f"><label style="color:var(--dim2);font-size:12px">接口地址</label>
+        <input id="asradd-base" placeholder="https://api.openai.com/v1" style="flex:1"></div>
+      <div class="f"><label style="color:var(--dim2);font-size:12px">API key</label>
+        <input id="asradd-key" type="password" placeholder="留空 = 沿用现在配的那把" style="flex:1"></div>
+      <div style="color:var(--dim2);font-size:11px">任何 OpenAI 兼容的 <code>/v1/audio/transcriptions</code> 都行。填完会切到云端模式。</div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">
+        <button id="btn-asradd-cancel">取消</button>
+        <button class="primary" id="btn-asradd-ok">加上</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 内容详情 -->
+<div class="modal" id="modal-item" hidden>
+  <div class="box" style="width:min(680px,92vw)">
+    <h2>内容详情<span class="sp"></span><button id="btn-item-close">关闭</button></h2>
+    <div id="itembody"></div>
+  </div>
+</div>
+
+<div class="modal" id="modal-report" hidden>
+  <div class="box" style="width:min(760px,92vw)">
+    <h2>巡检日报<span class="sp"></span>
+      <button id="btn-report-make" title="按当前配置立刻生成一份（默认是昨天的）">现在生成</button>
+      <button id="btn-report-close">关闭</button></h2>
+    <div id="reportlist" style="margin-bottom:10px"></div>
+    <pre id="reportbody" style="max-height:52vh;overflow:auto;white-space:pre-wrap;
+         font-size:12px;line-height:1.65;display:none"></pre>
+  </div>
+</div>
+
+<div class="modal" id="modal-file" hidden>
+  <div class="box" style="width:min(900px,92vw);max-height:86vh;display:flex;flex-direction:column">
+    <div class="row" style="align-items:center;gap:10px">
+      <h2 style="margin:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" id="filetitle">文件</h2>
+      <!-- 打开方式按「设置 → 笔记 → 阅览器」里的顺序试（2026-11-24 用户要求可配置优先级）。
+           按钮文字会显示**这一下会用哪个**，用得放心。 -->
+      <!-- 用 <a> 而不是 <button>（2026-11-24）：点原生链接是一个"用户手势"，
+           Chrome 才会放行 obsidian:// 这类自定义协议；在 await 之后设 location.href
+           手势已经失效，会被静默拦掉（用户看到的就是"点了没反应"）。 -->
+      <a class="mini" id="btn-file-open" href="#" title="在 Obsidian 里打开">打开</a>
+      <button class="mini" id="btn-file-close">关闭</button>
+    </div>
+    <div id="filebody" style="flex:1;min-height:0;overflow:auto;margin-top:10px;
+         background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px;
+         font-size:12px;line-height:1.7;white-space:pre-wrap;word-break:break-word"></div>
+  </div>
+</div>
+
+<script>
+const API = "";
+const $ = (id) => document.getElementById(id);
+
+function say(text, kind) {
+  // 操作反馈统一落到对话区：`#log` 是统计文本，被 loadStats 覆盖，写进去等于没写。
+  //
+  // ⚠️ **但弹窗开着的时候不能这么干**（2026-11-22 修）：
+  // 设置 / 数据源 / 抓取方向 / 转写 / 日报 这些操作都在弹窗里做，
+  // 而对话区在弹窗**后面**——用户点「测试」看不到任何反应，以为按钮坏了。
+  // 这就是手册里「提示必须出现在动作发生的地方」那条第 7 个坑。
+  // 所以：有弹窗开着就写进那个弹窗的提示条，没有才写对话区。
+  //
+  // ⚠️ **必须 return 一个带 `remove()` 的东西**（2026-11-24 修）：
+  // `action()` 里写的是 `const tip = say(...)` + 收尾 `tip.remove()`。
+  // 原来这里没有 return → `tip` 是 undefined → `tip.remove()` 抛 TypeError
+  // → 被 catch 包成「X 中断」→ 真正的原因（忘写 return）完全看不出来。
+  const open = Array.from(document.querySelectorAll(".modal"))
+    .find((m) => !m.hidden);
+  if (open) {
+    modalToast(open, text, kind);
+    // 弹窗提示是自动消失的，没有可删的节点 —— 给个空壳让调用方无脑调 remove()
+    return { remove() {}, firstChild: null };
+  }
+  __KEEP__ = 1;
+  return bubble("系统", text, kind || "info");
+}
+
+/** 在指定弹窗里飘一条提示，2.6 秒自己消失。**同一个弹窗同时只留一条**，不叠。 */
+function modalToast(modal, text, kind) {
+  let host = modal.querySelector(".mtip");
+  if (!host) {
+    host = document.createElement("div");
+    host.className = "mtip";
+    const h2 = modal.querySelector("h2");
+    if (h2 && h2.parentNode) h2.parentNode.insertBefore(host, h2.nextSibling);
+    else modal.firstChild.appendChild(host);
+  }
+  host.textContent = text;
+  host.dataset.kind = kind || "info";
+  host.style.display = "";
+  clearTimeout(host._t);
+  host._t = setTimeout(() => { host.style.display = "none"; }, 2600);
+}
+
+/** 慢请求的轻提示（2026-11-24 用户：「检查所有如『跑一轮』之类的操作，给他们加进度条」）。
+ *
+ *  为什么做在 `hit()` 里而不是每个调用点：所有请求都过它，**改一处全覆盖**；
+ *  逐个包一层「测试源」「拉模型清单」「生成日报」漏一个就是没提示。
+ *
+ *  三条规则：
+ *    ① **超过 300ms 才显示**——快的请求（存配置、标已读）不该闪一下；
+ *    ② **`nobusy:true` 可关**——`/api/ping`（60 秒一次）和 `/api/progress`（1 秒一次）
+ *       这种后台轮询绝不能触发，否则提示条永远挂着；
+ *    ③ **带标签**——同页面可能并发多个请求，只显示最后一个的标签就够了。
+ */
+let _busyTimer = null;
+let _busyShowRef = 0;
+
+function _busyOn(label) {
+  const el = $("busybar");
+  if (!el) return;
+  el.textContent = "⏳ " + (label || "处理中") + "…";
+  el.hidden = false;
+}
+
+function _busyOff() {
+  const el = $("busybar");
+  if (el) el.hidden = true;
+}
+
+async function hit(path, opts) {
+  const o = Object.assign({headers: {"Content-Type": "application/json"}}, opts || {});
+  // `nobusy` / `label` 是我们自己的字段，不能原样扔给 fetch
+  const noBusy = !!o.nobusy;
+  const label = o.label || "请求";
+  delete o.nobusy;
+  delete o.label;
+
+  if (!noBusy) {
+    clearTimeout(_busyTimer);
+    _busyTimer = setTimeout(() => _busyOn(label), 300);
+  }
+  const __ref = ++_busyShowRef;
+  try {
+    const r = await fetch(API + path, o);
+    const text = await r.text();
+    let data;
+    try { data = JSON.parse(text); } catch (e) { data = {ok:false, error:text.slice(0,300)}; }
+    if (!r.ok && data.ok === undefined) data.ok = false;
+    return data;
+  } finally {
+    clearTimeout(_busyTimer);
+    // 并发时只有「最后一个结束的」才关掉提示，避免前一个请求把后一个的提示关掉
+    if (__ref === _busyShowRef) _busyOff();
+  }
+}
+
+//: 页面加载时服务端给的前端文件版本（mtime）。用来发现「浏览器里那版已经旧了」。
+let WEB_STAMP = 0;
+
+async function ping() {
+  try {
+    const d = await hit("/api/ping", {nobusy: true});
+    $("dot").classList.add("on");
+    $("ver").textContent = "v" + (d.version || "?");
+    if (d.web_stamp) {
+      if (!WEB_STAMP) WEB_STAMP = d.web_stamp;   // 首次：记下来当基准
+    }
+  } catch (e) {
+    $("dot").classList.remove("on");
+  }
+}
+
+/** 定时问一句「服务端的前端文件变了吗」，变了就在顶上飘一条可点的提示。
+ *
+ *  为什么要做：改完 `index.html` 后，开着标签页不动的人看到的是旧页面，
+ *  会以为功能没做（2026-11-22 用户就因此以为「对话没有下拉」）。
+ *  `Cache-Control: no-store` 只保证「刷新能拿到新的」，管不了「根本不刷新」。
+ */
+setInterval(async () => {
+  try {
+    const d = await hit("/api/ping", {nobusy: true});
+    if (!d || !d.web_stamp) return;
+    if (!WEB_STAMP) { WEB_STAMP = d.web_stamp; return; }
+    if (d.web_stamp === WEB_STAMP) return;
+    WEB_STAMP = d.web_stamp;                    // 只提示一次
+    if (document.getElementById("reloadhint")) return;
+    const bar = document.createElement("div");
+    bar.id = "reloadhint";
+    bar.style.cssText =
+      "position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:99999;" +
+      "background:#a5651a;color:#fff;padding:7px 16px;border-radius:16px;" +
+      "font-size:12px;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.45)";
+    bar.textContent = "页面有更新，点这里刷新";
+    bar.onclick = () => location.reload();
+    document.body.appendChild(bar);
+  } catch (e) { /* 网络抖动不管它 */ }
+}, 60000);
+
+let CFG = null;
+let SRCS = [];      // 完整源数组（保留 with_subtitle / mode 这类表单没展示的字段）
+
+/** 每个源的「抓取尝试统计」（2026-11-25 体检）。
+ *
+ *  为什么要它：界面只看得到「上次抓取 ✓19 ✗1」，看不出「V2EX 已经连续失败 26 次」——
+ *  那个源是**真的挂了**（直连 40 秒超时），但用户会以为「它没内容」。
+ *  数据来自 `GET /api/sources` 的 `run_stats`（只读接口，不参与保存）。
+ */
+let LAST_RUN_STATS = {};
+
+/** 这个源的失败标记文案（空串 = 不用显示）。 */
+function srcFailMark(name) {
+  const st = (LAST_RUN_STATS || {})[name];
+  if (!st) return "";
+  const fs = Number(st.fail_streak) || 0;
+  if (fs >= 3) return "⚠ 连续失败 " + fs + " 次";
+  if (fs > 0) return "上次失败";
+  return "";
+}
+let SRC_IDX = 0;    // 当前正在编辑第几条
+
+function esc(s) {
+  // ⚠️ **单引号也要转义**（2026-11-25 体检）：
+  // 原来只转 `& < > "`，因为全站属性都用双引号包，所以实测没有可利用点
+  // （单引号属性 + 插值 = 0 处、事件属性里插外部值 = 0 处）。
+  // 但「现在没人这么用」不等于「以后没人这么用」——属性写成 `x='${esc(v)}'`
+  // 时，值里的 `'` 能闭合属性并往里面塞东西。多转一个字符，成本为零。
+  return String(s == null ? "" : s).replace(/[&<>"']/g,
+    (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;",
+             "'": "&#39;"}[c]));
+}
+
+function fld(label, inner) {
+  return `<div class="f"><label>${label}</label>${inner}</div>`;
+}
+
+function selP(path, val, opts, style) {
+  return `<select data-p="${path}"${style ? ' style="' + style + '"' : ""}>` + opts.map((o) =>
+    `<option value="${esc(o[0])}" ${String(o[0]) === String(val) ? "selected" : ""}>${esc(o[1])}</option>`
+  ).join("") + `</select>`;
+}
+
+const APIS = [["deepseek", "DeepSeek"], ["zhipu", "智谱"], ["openai", "OpenAI"], ["qwen", "通义"]];
+
+// 模型清单**从服务器拉**：只列「真有 key 的云端」+「本机 Ollama 有的模型」。
+// 不再写死一份——写死就会列出一堆点下去报错的选项。
+let MODEL_GROUPS = [];
+let MODEL_CFG = {};
+let SOURCE_TEMPLATES = [];   // 可添加的数据源模板（下拉里直接能选）
+
+async function loadTemplates() {
+  const d = await hit("/api/source-templates");
+  SOURCE_TEMPLATES = (d && d.templates) || [];
+}
+
+async function loadModels() {
+  const d = await hit("/api/models", {label: "拉模型清单"});
+  MODEL_GROUPS = (d.ok && Array.isArray(d.groups)) ? d.groups : [];
+}
+
+function curModelName(cfg) {
+  return ((cfg || {}).llm || {}).model || "deepseek-chat";
+}
+
+/** 模型 id → 人类可读名（菜单里显示这个，不是 API 代号）。 */
+function modelLabel(id) {
+  for (const g of MODEL_GROUPS) {
+    for (const m of (g.models || [])) {
+      if (m.id === id) return m.name || m.id;
+    }
+  }
+  return id;
+}
+
+/** 按钮上显示当前模型；面板按搜索词重绘（清单由 toggleModelPanel 先拉好）。 */
+/** 顶栏那个模型 chip 的名字。**跟对话面板是同一个数据源**（llm.model），
+ *  所以不会出现「chip 写 A、面板写 B」。 */
+function fillModelChip(cfg) {
+  const el = $("modelchipname");
+  if (!el) return;
+  const m = ((cfg || {}).llm || {}).model || "deepseek-chat";
+  el.textContent = typeof modelLabel === "function" ? modelLabel(m) : m;
+}
+
+function renderChatModel(cfg) {
+  fillModelChip(cfg);
+  MODEL_CFG = cfg || {};
+  const btn = $("modelbtn");
+  if (!btn) return;
+  btn.innerHTML = esc(modelLabel(curModelName(MODEL_CFG))) + ' <span class="caret">▾</span>';
+  renderModelList($("modelsearch") ? $("modelsearch").value : "");
+}
+
+function renderModelList(q) {
+  const box = $("modellist");
+  if (!box) return;
+  const cur = curModelName(MODEL_CFG);
+  const kw = String(q || "").trim().toLowerCase();
+  const all = MODEL_GROUPS.flatMap((g) => (g.models || []).map((m) => m.id));
+  let html = "";
+  let found = 0;
+  // 当前模型不在可用清单里（比如 key 刚删）：单独列最上面，不然看不到自己在用哪个
+  if (!all.includes(cur)) {
+    html += `<div class="mgroup-title">当前（不可用）</div>` +
+      `<div class="mrow cur" data-model="${esc(cur)}" data-api="${esc((MODEL_CFG.llm || {}).api || "deepseek")}">` +
+      `<span class="tick">✓</span><span class="name">${esc(modelLabel(cur))}</span>` +
+      `<span class="desc">不可用</span></div>`;
+    found += 1;
+  }
+  MODEL_GROUPS.forEach((g) => {
+    const hit = (g.models || []).filter((m) =>
+      !kw || String(m.id).toLowerCase().includes(kw) || String(g.label).toLowerCase().includes(kw));
+    if (!hit.length) return;
+    found += hit.length;
+    html += `<div class="mgroup-title">${esc(g.label)}</div>`;
+    hit.forEach((m) => {
+      html += `<div class="mrow ${m.id === cur ? "cur" : ""}" data-model="${esc(m.id)}" data-api="${esc(g.api)}" title="${esc(m.id)}">` +
+        `<span class="tick">${m.id === cur ? "✓" : ""}</span>` +
+        `<span class="name">${esc(m.name || m.id)}</span>` +
+        `<span class="desc">${esc(m.desc || "")}</span></div>`;
+    });
+  });
+  // 顶部固定一项：新增（去设置里配 key）——放最上面，一眼能找到
+  const addRow = `<div class="mrow" data-add="1" style="border-bottom:1px solid var(--line);margin-bottom:6px;padding-bottom:8px">` +
+    `<span class="tick"></span>` +
+    `<span class="name" style="color:var(--link)">＋ 新增模型…</span>` +
+    `<span class="desc">去设置配 key</span></div>`;
+  if (!MODEL_GROUPS.length) {
+    html = `<div class="mgroup-title">还没有可用模型——先到「设置」里填一个 API key</div>`;
+  } else if (!found) {
+    html = `<div class="mgroup-title">没有匹配的模型</div>`;
+  }
+  box.innerHTML = addRow + html;
+}
+
+// ── 数据源：下拉选一条，只编辑那一条 ──
+// 「抓取方式」全部带说明：这一栏问的是「这个地址给的是什么格式、该怎么读」，
+// **不是分类**。GitHub Trending 没有 RSS，只能当网页抠——所以它显示「网页」是对的。
+const SRC_TYPES = [
+  ["auto", "自动（按地址自己判断）"],
+  ["rss", "RSS / Atom 订阅（有订阅地址）"],
+  ["html", "网页（从页面里抠标题和链接）"],
+  ["api", "API（返回 JSON）"],
+  ["bili", "B站（搜索词 / UP 的 mid）"],
+];
+
+function srcEditor(s) {
+  // **停用原因要显示出来**（2026-11-24 用户问「这个怎么停用了」）。
+  // 原来只有下拉里一个「（停用）」——用户分不清是「我关的」还是「程序自动淘汰的」，
+  // 更看不到为什么（是抓不到，还是抓到了但都低分）。只能来问。
+  const offWhy = (s.enabled === false && s.auto_disabled_reason)
+    ? `<div class="f"><label></label><span style="color:var(--warn);font-size:11px;
+         line-height:1.5">⚠ 这是<b>自动停用</b>的：${esc(s.auto_disabled_reason)}</span></div>`
+    : "";
+  return `
+    ${fld("启用", `<input type="checkbox" data-k="enabled" ${s.enabled !== false ? "checked" : ""}>`)}
+    ${offWhy}
+    ${fld("名称", `<input data-k="name" value="${esc(s.name)}" style="flex:1">`)}
+    ${fld("抓取方式", `<select data-k="type">${SRC_TYPES.map(([v, label]) =>
+      `<option value="${v}" ${v === (s.type || "auto") ? "selected" : ""}>${label}</option>`).join("")}</select>`)}
+    <div class="f"><label></label><span style="color:var(--dim2);font-size:11px">这一栏问的是「这个地址给的是什么格式」，<b>不是分类</b>。比如 GitHub Trending 没有 RSS，就只能当「网页」从页面里抠。</span></div>
+    ${fld("地址", `<input data-k="url" value="${esc(s.url || "")}" placeholder="rss / html / api 用；不确定就留「自动」" style="flex:1">`)}
+    ${fld("关键词", `<input data-k="keyword" value="${esc(s.keyword || "")}" placeholder="B站搜索词 / UP 的 mid" style="flex:1">`)}
+    ${fld("每轮取", `<input type="number" data-k="quota" value="${Number(s.quota) || 1}" min="1"> 条`)}`;
+}
+
+/** 这个源「真在抓」吗？（2026-11-25 体检）
+ *
+ *  判据和 `_build_source_list` 一致：**启用了 + 至少填了 url / keyword / mid 之一**。
+ *  模板里的占位源（「空白（自己填）」「AO3·标签」）都是 `enabled:true` 但内容全空，
+ *  后端会跳过它们 —— 前端计数也必须跳过，否则「20 个源」和「实际抓 16 个」对不上。
+ */
+function srcIsLive(s) {
+  if (!s || s.enabled === false) return false;
+  return !!((s.url || "").trim() || (s.keyword || "").trim() || (s.mid || "").toString().trim());
+}
+
+function renderSrcArea() {
+  const sel = $("srcsel");
+  if (!sel) return;
+  sel.innerHTML = SRCS.map((s, i) => {
+    // 失败标记（2026-11-25 体检）：让「这个源已经连续挂了很多次」在下拉里就看得见，
+    // 不用等抓取失败才知道。数据来自 /api/sources 的 run_stats。
+    const mk = srcFailMark(s.name);
+    return `<option value="${i}" ${i === SRC_IDX ? "selected" : ""}>`
+      + esc(s.name || ("源 " + (i + 1)))
+      + (s.enabled === false ? "（停用）" : "")
+      + (mk ? "  " + esc(mk) : "")
+      + `</option>`;
+  }).join("");
+  $("srcedit").innerHTML = SRCS.length
+    ? srcEditor(SRCS[SRC_IDX] || {})
+    : '<div style="color:var(--dim2);font-size:12px">还没有数据源，点「＋ 新建」</div>';
+  // ① 卡片上的「N 个源」和设置里的「数据源（N 个）」都要跟着重算。
+  // 原来这两个数字只在 renderConfig 里算，而 addSource / delSource 只重画编辑区——
+  // 于是加完一个源，标题还停在「22 个源」，看着像没加上（2026-11-22 用户问出来才发现）。
+  // ⚠️ **「N 个源」只数「真在抓的」**（2026-11-25 体检）：
+  // 模板里带着 `AO3·标签`、`Substack`、`B站·搜索`、`空白` 这些占位源，
+  // 它们 `enabled=true` 但 `url/keyword/mid` 全空 —— `_build_source_list` 会跳过它们。
+  // 原来只按 `enabled !== false` 数，于是界面写「20 个源」，实际只抓 16 个。
+  // **同一个数字两种含义**，用户会以为那 4 个也在工作。
+  const onSrc = SRCS.filter(srcIsLive).length;
+  if ($("sfetch")) $("sfetch").textContent = onSrc + " 个源";
+  const sm = document.querySelector('#cfgform details[data-grp="src"] summary');
+  if (sm) sm.textContent = "数据源（" + SRCS.length + " 个）";
+}
+
+/** 把编辑区写回 SRCS[SRC_IDX]（以原对象为底，保住没展示的字段）。 */
+function stashSrc() {
+  const el = $("srcedit");
+  if (!el || !SRCS.length) return;
+  const o = {};
+  el.querySelectorAll("[data-k]").forEach((f) => {
+    const k = f.dataset.k;
+    if (f.type === "checkbox") o[k] = f.checked;
+    else if (f.type === "number") o[k] = Number(f.value || 0);
+    else o[k] = f.value;
+  });
+  const base = SRCS[SRC_IDX] || {};
+  const item = Object.assign({}, base, {
+    name: o.name || "", type: o.type || "auto",
+    quota: o.quota || 1, enabled: o.enabled !== false
+  });
+  if (o.url) item.url = o.url; else delete item.url;
+  if (o.keyword) item.keyword = o.keyword; else delete item.keyword;
+  SRCS[SRC_IDX] = item;
+}
+
+/** 标出「当前选的这个模型大小，本机装了没」。
+ *
+ *  `base`（没装）和 `medium`（装了）在下拉里长得一模一样，选了才发现要联网下载——
+ *  所以单独一行说清，没装的时候用黄字提醒。（2026-11-22）
+ */
+function fillAsrSizeHint() {
+  const el = $("asrsizehint");
+  if (!el) return;
+  const cur = (($("asrsize") || {}).value || "").trim();
+  const inst = ((CAP_STATE || {}).asr || {}).installed || [];
+  el.style.color = "var(--dim2)";
+  if (!cur) { el.textContent = "跟档位自动：auto→medium、cpu→small"; return; }
+  if (!inst.length) { el.textContent = ""; return; }   // 还没拉到已装清单，别乱说
+  if (inst.includes(cur)) {
+    el.textContent = "「" + cur + "」本机已装，直接用";
+  } else {
+    el.textContent = "「" + cur + "」本机没装——第一次转写会去 HuggingFace 下载（可能要代理）";
+    el.style.color = "#d29922";
+  }
+}
+
+/** 阅览器列表（2026-11-24）。
+ *
+ *  数组顺序 = 优先级：点「打开」时从上往下试，第一个能用的就用。
+ *  **没有保存按钮**（这个项目的规矩）：每次改动直接写配置。
+ */
+const VIEWER_KINDS = {
+  obsidian: { label: "Obsidian", desc: "obsidian://open（路径要在某个 vault 里）" },
+  system:   { label: "系统默认程序", desc: ".md 关联什么就用什么" },
+  command:  { label: "自定义命令",   desc: "填命令，{path} 会替换成真实路径" },
+};
+
+function viewersOf() {
+  return ((CFG || {}).output || {}).viewers || [];
+}
+
+async function saveViewers(list) {
+  const d = await hit("/api/config", {
+    method: "POST",
+    body: JSON.stringify({ config: { output: { viewers: list } } }),
+  });
+  if (!d.ok) { say("保存阅览器失败：" + (d.error || ""), "err"); return false; }
+  CFG = Object.assign({}, CFG || {}, {
+    output: Object.assign({}, (CFG || {}).output || {}, { viewers: list }),
+  });
+  renderViewers();
+  return true;
+}
+
+function renderViewers() {
+  const box = $("viewerlist");
+  if (!box) return;
+  const list = viewersOf();
+  if (!list.length) {
+    box.innerHTML = '<div style="color:var(--dim2);font-size:11px">还没有阅览器，下面选一个添加</div>';
+    return;
+  }
+  box.innerHTML = list.map((v, i) => {
+    const k = VIEWER_KINDS[v.kind] || { label: v.kind || "?", desc: "" };
+    const name = v.name || k.label;
+    const en = v.enabled !== false;
+    const cmd = v.kind === "command"
+      ? `<input data-vcmd="${i}" value="${esc(v.command || "")}" placeholder="例如 code {path}"
+             style="flex:1;min-width:120px;font-size:11px;padding:2px 6px">`
+      : `<span style="color:var(--dim2);font-size:11px;flex:1">${esc(k.desc)}</span>`;
+    return `<div class="row" style="gap:6px;align-items:center;padding:3px 0;border-bottom:1px dashed var(--line)">
+      <span style="color:var(--dim2);font-size:11px;width:16px;text-align:right">${i + 1}</span>
+      <b style="font-size:12px;min-width:90px">${esc(name)}</b>
+      ${cmd}
+      <button class="mini" data-vup="${i}" ${i === 0 ? "disabled" : ""} title="上移（更优先）">↑</button>
+      <button class="mini" data-vdown="${i}" ${i === list.length - 1 ? "disabled" : ""} title="下移">↓</button>
+      <button class="mini" data-vtoggle="${i}" title="启用/停用">${en ? "✓" : "✗"}</button>
+      <button class="mini" data-vdel="${i}" title="删除" style="color:var(--bad)">×</button>
+    </div>`;
+  }).join("");
+}
+
+function moveViewer(i, delta) {
+  const list = viewersOf().slice();
+  const j = i + delta;
+  if (j < 0 || j >= list.length) return;
+  const t = list[i]; list[i] = list[j]; list[j] = t;
+  saveViewers(list);
+}
+
+// 事件委托：列表是动态生成的
+document.addEventListener("click", (e) => {
+  const t = e.target;
+  if (!t || !t.dataset) return;
+  const list = viewersOf().slice();
+  if (t.dataset.vup !== undefined) { moveViewer(+t.dataset.vup, -1); return; }
+  if (t.dataset.vdown !== undefined) { moveViewer(+t.dataset.vdown, +1); return; }
+  if (t.dataset.vtoggle !== undefined) {
+    const i = +t.dataset.vtoggle;
+    list[i] = Object.assign({}, list[i], { enabled: list[i].enabled === false });
+    saveViewers(list); return;
+  }
+  if (t.dataset.vdel !== undefined) {
+    list.splice(+t.dataset.vdel, 1);
+    saveViewers(list); return;
+  }
+  if (t.id === "vieweraddbtn") {
+    const kind = ($("vieweradd") || {}).value || "obsidian";
+    const k = VIEWER_KINDS[kind] || { label: kind };
+    if (list.some((x) => x.kind === kind && kind !== "command")) {
+      say("已经有「" + k.label + "」了", "err"); return;
+    }
+    list.push({ name: k.label, kind: kind, enabled: true,
+                ...(kind === "command" ? { command: "" } : {}) });
+    saveViewers(list); return;
+  }
+});
+
+// 自定义命令的输入
+document.addEventListener("input", (e) => {
+  const t = e.target;
+  if (!t || !t.dataset || t.dataset.vcmd === undefined) return;
+  clearTimeout(window.__vcmdT);
+  window.__vcmdT = setTimeout(() => {
+    const list = viewersOf().slice();
+    const i = +t.dataset.vcmd;
+    if (list[i]) {
+      list[i] = Object.assign({}, list[i], { command: t.value });
+      saveViewers(list);
+    }
+  }, 600);
+});
+
+function renderConfig(d) {
+  CFG = JSON.parse(JSON.stringify(d || {}));
+  SRCS = (d.sources || []).map((s) => Object.assign({}, s));
+  SRC_IDX = 0;
+  const j = d.judge || {}, ch = d.chat || {}, a = d.asr || {}, w = d.write || {};
+  const au = d.auto || {};
+  const lim = d.limits || {}, out = d.output || {};
+  // 笔记详略：新格式是按档的 dict；老配置是字符串（一个值管所有档 + judge.min_tier 当门槛）。
+  // 老格式必须**按 min_tier 推断每档实际怎么写**，否则界面会显示「1 分也写摘要」，
+  // 而实际 1 分被 min_tier 拦着根本没写——显示和行为对不上。
+  const _mt = Number(j.min_tier) || 2;
+  const _mig = (t) => (t < _mt ? "skip" : (out.note_mode || "detail"));
+  const nm = (out.note_mode && typeof out.note_mode === "object")
+    ? out.note_mode
+    : { "1": _mig(1), "2": _mig(2), "3": _mig(3) };
+  $("cfgform").innerHTML = `
+    <details class="grp" open data-grp="src"><summary>数据源（${SRCS.length} 个）</summary>
+      <div class="row" style="margin-bottom:8px">
+        <select id="srcsel" style="min-width:180px"></select>
+        <button id="btn-addsrc">＋ 新建</button>
+        <button id="btn-testsrc" title="用这条源真抓一次，看能不能通">测一下</button>
+        <button class="del" id="btn-delsrc">删除这条</button>
+      </div>
+      <div id="tplbox" style="display:none"></div>
+      <div id="srcedit"></div>
+    </details>
+
+    <details class="grp" data-grp="judge"><summary>评级（几分算值得看）</summary>
+      <div id="capstate-judge" class="autostate"><span style="color:var(--dim2)">读取状态…</span></div>
+      ${fld("启用", `<input type="checkbox" data-p="judge.enabled" ${j.enabled !== false ? "checked" : ""}>`)}
+      ${fld("强度", `<select id="judgestrength" style="min-width:250px">
+        <option value="default">默认（不传，服务端自己定）</option>
+        <option value="cheap">省（off，200 token）</option>
+        <option value="normal">标准（low，400 token）</option>
+        <option value="full">全力（high，800 token）</option>
+        <option value="custom" disabled>自定义（手调过）</option>
+      </select>`)}
+      ${fld("超时", `<input type="number" data-p="judge.timeout" value="${Number(j.timeout) || 30}" min="5" max="300"> 秒（单条评级；超时就跳过这条，不重试）`)}
+      ${fld("评级标准", `<div style="flex:1;min-width:0">
+        <textarea data-p="judge.standard" rows="4"
+          placeholder="留空 = 用内置的三档标准。想加自己的判据就写在这里，例如：
+· 受众面窄的（只对特定圈子有用）酌情降一档
+· 有具体数据、代码或可点链接的酌情升一档
+· 纯营销、无出处的一律 1 档"
+          style="width:100%;font-size:11px;padding:5px 7px;background:var(--bg);color:var(--fg);
+                 border:1px solid var(--line);border-radius:6px;font-family:inherit;resize:vertical"
+        >${esc(j.standard || "")}</textarea>
+        <div style="color:var(--dim2);font-size:11px;margin-top:3px">
+          这段话会<b>追加在内置档位定义之后</b>，用来加你自己的维度（受众面 / 详情度 / 有没有链接 / 时效…）。
+          内置的三档定义和归簇规则不会被覆盖。
+          <b style="color:var(--warn)">别写「凡是 X 就 Y」这种硬规则</b>——实测过：加硬清单会让模型机械套规则、不再读内容（10 条样本 8/10 掉到 7/10）。
+          写「我想要的判断是什么」比写「什么情况一律怎样」效果好。
+        </div>
+        <div style="margin-top:6px;font-size:11px">
+          <a href="javascript:void(0)" id="showstd" style="color:var(--link);text-decoration:none">看看内置的三档标准是什么</a>
+          <span style="color:var(--dim2);margin-left:8px">（留空时用的就是它）</span>
+        </div>
+        <div id="stdbox" style="display:none;margin-top:6px">
+          <pre id="stdtext" style="white-space:pre-wrap;font-size:11px;line-height:1.6;margin:0;
+               padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:6px;
+               color:var(--fg);font-family:inherit">读取中…</pre>
+          <div style="margin-top:6px;font-size:11px">
+            <button type="button" id="stdcopy" style="font-size:11px">复制到上面的框里改</button>
+            <span style="color:var(--dim2);margin-left:8px">
+              点了会把内置内容填进文本框——那样就等于你亲手接管了这段判据，以后内置更新不会影响你。
+            </span>
+          </div>
+        </div>
+      </div>`)}
+      ${/* 「最低评分」已删：它在新格式（note_mode 是 dict）下**不参与写笔记**，
+            只当下载门槛的兜底——而下载门槛在「下载原文件」组里已经有了。
+            同一个门槛两个入口 = 迟早对不上（2026-11-22 用户：「和笔记的设置功能不是重复了吗」）。
+            写不写笔记只看「笔记」组的 1/2/3 分怎么写。 */ ""}
+      ${fld("模型", `<div style="flex:1;min-width:0">
+        <select id="judgemodel" style="min-width:250px"></select>
+        <div style="margin-top:5px;font-size:11px">
+          <span style="color:var(--dim2)">选「跟随总体模型」时用的是：</span><span style="color:var(--fg)">${esc(modelLabel((d.llm || {}).model || "deepseek-chat"))}</span>
+          <span style="color:var(--dim2)">（换的话在「对话」那一组改，或直接改配置里的 llm.model）</span>
+        </div>
+        <div style="margin-top:5px;font-size:11px">
+          <a href="javascript:void(0)" id="judgekeytog" style="color:var(--link);text-decoration:none">换 API key</a>
+          <span style="color:var(--dim2);margin-left:8px">留空则用环境变量 / 系统注册表里的</span>
+        </div>
+        <div id="judgekeywrap" style="display:none;margin-top:6px">
+          <input type="password" data-p="judge.api_key" value=""
+                 placeholder="${j.api_key ? "已设置过（留空就不改）" : "粘贴新的 key"}"
+                 style="width:100%;font-size:11px;padding:4px 7px">
+        </div>
+      </div>`)}
+    </details>
+
+    <details class="grp" data-grp="chat"><summary>对话（内置问答，能直接改配置）</summary>
+      <div id="capstate-chat" class="autostate"><span style="color:var(--dim2)">读取状态…</span></div>
+      ${fld("启用", `<input type="checkbox" data-p="chat.enabled" ${ch.enabled !== false ? "checked" : ""}>`)}
+      ${fld("模型", `<div style="flex:1;min-width:0">
+        <select id="chatmodel" style="min-width:250px"></select>
+        <div style="margin-top:5px;font-size:11px">
+          <span style="color:var(--dim2)">选「跟随总体模型」时用的是：</span><span style="color:var(--fg)">${esc(modelLabel((d.llm || {}).model || "deepseek-chat"))}</span>
+        </div>
+      </div>`)}
+      ${fld("额外要求", `<input data-p="chat.system" value="${esc(ch.system || "")}" placeholder="加在系统提示末尾的口味要求（留空即可）" style="flex:1">`)}
+      ${fld("回答长度", `<input type="number" data-p="chat.max_tokens" value="${Number(ch.max_tokens) || 800}" min="100" max="8000"> token（不是字数——中文大约 1 字 ≈ 1.5 token，所以 800 约等于 500 多字）`)}
+      ${fld("温度", `<input type="number" data-p="chat.temperature" value="${ch.temperature === undefined ? 0.2 : Number(ch.temperature)}" min="0" max="2" step="0.1"> 越低越稳；0.2 适合改配置，调高会更爱发挥`)}
+      ${fld("超时", `<input type="number" data-p="chat.timeout" value="${Number(ch.timeout) || 60}" min="5" max="300"> 秒`)}
+      ${fld("API key", `<div style="flex:1;min-width:0">
+        <div style="font-size:11px">
+          <a href="javascript:void(0)" id="chatkeytog" style="color:var(--link);text-decoration:none">换 API key</a>
+          <span style="color:var(--dim2);margin-left:8px">留空则用环境变量 / 系统注册表里的</span>
+        </div>
+        <div id="chatkeywrap" style="display:none;margin-top:6px">
+          <input type="password" data-p="chat.api_key" value=""
+                 placeholder="${ch.api_key ? "已设置过（留空就不改）" : "粘贴新的 key"}"
+                 style="width:100%;font-size:11px;padding:4px 7px">
+        </div>
+      </div>`)}
+    </details>
+
+    <details class="grp" data-grp="write"><summary>写评论（对外发送）</summary>
+      <div id="capstate-write" class="autostate"><span style="color:var(--dim2)">读取状态…</span></div>
+      ${fld("启用", `<input type="checkbox" data-p="write.enabled" ${w.enabled ? "checked" : ""}>`)}
+      ${fld("平台", selP("write.platform", w.platform || "bilibili", [
+        ["bilibili", "B站（目前只实现了这个）"],
+      ]))}
+      ${fld("登录态", `<textarea data-p="write.cookie" rows="3"
+        placeholder="还没填。浏览器登录 B站 后：F12 → Application → Cookies → bilibili.com，
+整串复制过来（要含 SESSDATA 和 bili_jct 两项）"
+        style="width:100%;font-size:11px;padding:5px 7px;background:var(--bg);color:var(--fg);
+               border:1px solid var(--line);border-radius:6px;font-family:inherit;resize:vertical"
+        >${w.cookie || ""}</textarea>
+        <div style="color:var(--dim2);font-size:11px;margin-top:3px">
+          填了就能发评论（存在 patrol.config.json 里，是明文——别把这个文件发给别人）。
+          留空则退回读 <code>~/.dsh/bili-duty/bili_credential.json</code>（鱼塘插件留下的，插件已卸载，多半没有）。
+        </div>`)}
+      ${fld("单条上限", `<input type="number" data-p="write.max_chars" value="${Number(w.max_chars) || 200}" min="1" max="1000"> 字（B站 本身限 1000）`)}
+      ${fld("每天最多", `<input type="number" data-p="write.max_per_day" value="${Number(w.max_per_day) || 0}" min="0"> 条（0 = 不限）`)}
+      ${fld("附原链接", `<label style="color:var(--dim2);font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" data-p="write.append_url" ${w.append_url ? "checked" : ""}>
+        在评论末尾加上视频链接（B站 有时会把带链接的评论折叠）</label>`)}
+      ${fld("说明", `<span style="color:var(--dim2);font-size:12px">发送前<b>永远</b>要请求体带 <code>confirm:true</code>（脚本调用也一样）——这是红线，没有「关掉二次确认」这个开关。</span>`)}
+    </details>
+
+    <details class="grp" data-grp="auto"><summary>自动跑（每轮 = 抓取 + 评级，会花钱）</summary>
+      <div id="autostate" class="autostate"><span style="color:var(--dim2)">读取运行状态…</span></div>
+      ${fld("启用", `<input type="checkbox" data-p="auto.enabled" ${au.enabled ? "checked" : ""}>`)}
+      ${fld("间隔", `<input type="number" data-p="auto.interval_minutes" value="${Number(au.interval_minutes) || 30}" min="5"> 分钟`)}
+      ${fld("每天最多", `<input type="number" data-p="auto.max_per_day" value="${Number(au.max_per_day) || 24}" min="1"> 次`)}
+      ${fld("只在", `<input type="text" data-p="auto.window"
+        value="${esc(au.window || "")}" placeholder="留空 = 全天都跑"
+        style="width:120px;font-family:Consolas,monospace"> 
+        <span style="color:var(--dim2);font-size:11px">
+          格式 <code>08:00-23:00</code>，留空 = 不限时段。支持跨夜：<code>22:00-07:00</code>
+        </span>`)}
+      ${fld("每轮最多评", `<input type="number" data-p="limits.max_items_per_run" value="${Number((CFG.limits || {}).max_items_per_run) || 30}" min="1"> 条
+        <span style="color:var(--dim2);font-size:11px">（和「上限」组里那个是同一个设置——一轮抓回来的内容里，最多评几条）</span>`)}
+      ${fld("消耗", `<div id="autocost" class="autostate" style="margin:0;display:flex;flex-wrap:wrap;gap:14px;font-size:11px"></div>`)}
+      ${fld("说明", `<span style="color:var(--dim2);font-size:12px">每轮 = 抓取 + 评级（会花钱），到额度就停，按自然日算</span>`)}
+      ${fld("开机自启", `<span id="autostartstate" style="color:var(--dim2);font-size:12px">读取中…</span>`)}
+      <div class="f" style="margin-top:-2px"><label></label>
+        <span style="color:var(--dim2);font-size:11px">
+          装好之后，登录 Windows 就会自动把千里目拉起来，崩了也会重拉——不用每天手动开。
+          <b style="color:var(--warn)">装这一步只能手动做一次</b>（打包后的 exe 拿不到建计划任务的权限）：
+        </span></div>
+      <div class="f" style="margin-top:2px"><label></label>
+        <input id="autostartcmd" readonly style="flex:1;font-family:Consolas,monospace;font-size:11px">
+        <button type="button" id="btn-copy-autostart">复制命令</button></div>
+    </details>
+
+    <details class="grp" data-grp="output"><summary>笔记（写到哪、写多细）</summary>
+      ${fld("笔记库根目录", `<input data-p="output.notes_root" value="${esc(out.notes_root || "")}" placeholder="留空 = 只记账本，不写笔记" style="flex:1">`)}
+      ${/* 阅览器列表（2026-11-24 用户：「希望可以配置阅览器且可以调整优先级」）。
+           顺序就是优先级：点「打开」时从上往下试，第一个能用的就用。
+           用上移/下移按钮而不是拖拽 —— 在 `details` + 滚动容器里拖拽很难做稳。 */ ""}
+      <div class="f"><label>打开笔记用</label>
+        <div style="flex:1">
+          <div id="viewerlist" style="display:flex;flex-direction:column;gap:4px"></div>
+          <div class="row" style="margin-top:6px;gap:6px">
+            <select id="vieweradd" class="minisel" style="max-width:170px">
+              <option value="obsidian">Obsidian</option>
+              <option value="system">系统默认程序</option>
+              <option value="command">自定义命令</option>
+            </select>
+            <button class="mini" id="vieweraddbtn" type="button">添加</button>
+            <span style="color:var(--dim2);font-size:11px">从上往下试，第一个能用的就用</span>
+          </div>
+        </div>
+      </div>
+      ${fld("1 分怎么写", selP("output.note_mode.1", nm["1"] || "skip", [
+        ["skip", "不写"], ["brief", "只记一行"], ["detail", "摘要成节"],
+      ]))}
+      ${fld("2 分怎么写", selP("output.note_mode.2", nm["2"] || "detail", [
+        ["skip", "不写"], ["brief", "只记一行"], ["detail", "摘要独立成节"],
+      ]))}
+      ${fld("3 分怎么写", selP("output.note_mode.3", nm["3"] || "detail", [
+        ["skip", "不写"], ["brief", "只记一行"], ["detail", "摘要成节 + 留「要点 / 我的判断」空位"],
+      ]))}
+      ${fld("分级目录", `<label style="color:var(--dim2);font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" data-p="output.note_by_cluster" ${out.note_by_cluster !== false ? "checked" : ""}>
+        按话题分子目录（话题/20260101 标题.md）；不勾就全平铺在根目录</label>`)}
+      ${fld("永久笔记", `<label style="color:var(--dim2);font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" data-p="output.evergreen" ${out.evergreen ? "checked" : ""}>
+        从高分内容里提炼「一条能复用的想法」（落 _永久笔记/）</label>`)}
+      ${fld("只对几档提炼", selP("output.evergreen_min_tier", String(out.evergreen_min_tier || 3), [
+        ["3", "只 3 分"], ["2", "2 分以上"],
+      ]))}
+      <div class="f"><label></label><span style="color:var(--warn);font-size:11px">
+        ⚠️ 永久笔记**每条要多调一次模型**（先自己过「下次遇到具体问题能不能做出不同选择」这一关，过不了就不写）。
+        开着会涨成本，所以默认关。</span></div>
+      ${fld("最近写入", `<span id="notestate" style="color:var(--dim2);font-size:12px">读取中…</span>`)}
+    </details>
+
+    <details class="grp" data-grp="report"><summary>巡检日报（软件自己出的汇总）</summary>
+      ${fld("启用", `<label style="color:var(--dim2);font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" data-p="output.daily_report" ${out.daily_report !== false ? "checked" : ""}>
+        每天过了钟点、昨天那份还没写过时，自动生成一份</label>`)}
+      ${fld("几点之后", `<input type="number" data-p="output.report_hour" value="${Number(out.report_hour) || 7}" min="0" max="23" style="width:80px"> 点`)}
+      ${fld("落到哪", `<input data-p="output.report_root" value="${esc(out.report_root || "")}" placeholder="留空 = 笔记库根目录下的 _日报" style="flex:1">`)}
+      <div class="f"><label></label>
+        <button type="button" id="btn-mk-report">现在生成一份</button>
+        <button type="button" id="btn-open-report">看最近的日报</button></div>
+      <div class="f"><label></label><span style="color:var(--dim2);font-size:11px">
+        内容是账本算出来的：跑了多少轮、判了多少条、写了几篇、各簇分布、来源产出率、值得看的清单。</div>
+    </details>
+
+    <details class="grp" data-grp="asr"><summary>转写（写笔记时用：把视频 / 音频转成文字）</summary>
+      <div id="capstate-asr" class="autostate"><span style="color:var(--dim2)">读取状态…</span></div>
+      ${fld("启用", `<input type="checkbox" data-p="asr.enabled" ${a.enabled ? "checked" : ""}>`)}
+      ${fld("模型", `<div class="modelpick" id="asrmodelpick">
+        <button type="button" id="asrmodelbtn" style="min-width:250px">跟档位自动 <span class="caret">▾</span></button>
+        <div class="modelpanel" id="asrmodelpanel" hidden>
+          <input id="asrmodelsearch" placeholder="搜索模型" spellcheck="false">
+          <div id="asrmodellist"></div>
+        </div>
+      </div>`)}
+      <div class="f"><label></label><span style="color:var(--dim2);font-size:11px">本机项免费、占 GPU/CPU；云端项按分钟计费、不占本机——选了哪一类，下面就显示对应参数</span></div>
+      <div id="asr-local" ${(a.engine || "local") === "api" ? 'style="display:none"' : ""}>
+        ${fld("运行设备", selP("asr.gear", a.gear || (a.device === "cpu" ? "cpu" : "auto"), [
+          ["auto", "自动（有显卡就用显卡，最准）"],
+          ["cpu", "仅 CPU（省显存，但更慢）"],
+        ], "min-width:250px"))}
+        <div class="f"><label></label><span style="color:var(--dim2);font-size:11px"><b>一般不用动</b>——有显卡就自动用。只有两种情况才选「仅 CPU」：显存不够（比如选了 large-v3）、或者报 <code>cublas64_12.dll</code> 缺失。</span></div>
+        <div class="f"><label></label><span style="color:var(--dim2);font-size:11px">这里只管「在哪跑」。<b>用什么模型（本机 whisper / 云端 SenseVoice / 任意 OpenAI 兼容）在上面「模型」里选</b>——新增 API 就在那里手动填。</span></div>
+        ${fld("强度", `<select id="asrsize" style="min-width:250px">` +
+          ASR_SIZES.map((o) => `<option value="${esc(o[0])}">${esc(o[1])}</option>`).join("") +
+          `</select>`)}
+        <div class="f"><label></label><span id="asrsizehint" style="color:var(--dim2);font-size:11px"></span></div>
+        ${fld("依赖目录", `<input data-p="asr.pylibs" value="${esc(a.pylibs || "")}" placeholder="faster-whisper 装在哪，留空 = 系统 python" style="flex:1">`)}
+        <div class="f"><label></label><span style="color:var(--dim2);font-size:11px">装了它会加进子进程的 PYTHONPATH，所以能装 D 盘不装 C 盘</span></div>
+        ${fld("模型目录", `<input data-p="asr.models_dir" value="${esc(a.models_dir || "")}" placeholder="whisper 模型放在哪；留空 = 用时联网现下" style="flex:1">`)}
+        <div class="f"><label></label><span style="color:var(--dim2);font-size:11px">下过模型就指到那个目录（如 <code>D:\\models\\whisper</code>）——<b style="color:var(--warn)">留空且没外网时，转写会静默出空结果</b></span></div>
+      </div>
+      <div id="asr-api" ${(a.engine || "local") === "api" ? "" : 'style="display:none"'}>
+        ${fld("接口地址", `<input data-p="asr.api.base_url" value="${esc((a.api || {}).base_url || "")}" placeholder="OpenAI 兼容的 /v1 地址" style="flex:1">`)}
+        ${fld("API key", `<input type="password" data-p="asr.api.key" value="" placeholder="${(a.api || {}).key ? "已设置过（留空就不改）" : "粘贴转写服务的 key"}">`)}
+        <div class="f"><label></label><span style="color:var(--dim2);font-size:11px">任何 OpenAI 兼容的 /audio/transcriptions 都行；硅基流动有免费的 SenseVoice</span></div>
+      </div>
+      ${fld("最低评分", `<input type="number" data-p="asr.min_tier" value="${a.min_tier !== undefined && a.min_tier !== null ? a.min_tier : 3}" min="0" max="3"> 分以上才转
+        <span style="color:var(--dim2);font-size:11px">（0 = 不设门槛，凡是抓到的都转——**很慢**，medium 约 1.3 倍实时）</span>`)}
+      ${fld("一轮最多转", `<input type="number" data-p="asr.max_per_run" value="${Number(a.max_per_run) || 3}" min="0"> 条`)}
+      ${fld("只转前", `<input type="number" data-p="asr.max_seconds" value="${Number(a.max_seconds) || 900}" min="30"> 秒`)}
+    </details>
+
+    <details class="grp" data-grp="video"><summary>下载原文件（笔记之外另存一份）</summary>
+      ${fld("下载原文件", `<label style="color:var(--dim2);font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" data-p="output.download_video" ${out.download_video ? "checked" : ""}>
+        B站 视频、其他直链文件（PDF / 音频 / 图片）都存下来</label>`)}
+      ${fld("下载门槛", selP("output.video_min_tier", String(out.video_min_tier || 0), [
+        ["0", "跟评级门槛一致"], ["1", "1 分以上"], ["2", "2 分以上"], ["3", "只要 3 分"],
+      ]))}
+      ${fld("下载方向", `<div style="flex:1;min-width:0">
+        <div id="vdirs" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:5px"></div>
+        <div id="vdirhint" style="font-size:11px;color:var(--dim2);margin-bottom:5px"></div>
+        <div class="row" style="margin:0;gap:5px;flex-wrap:nowrap">
+          <input id="vdirin" placeholder="方向池里没有的，手填一个回车" style="flex:1;min-width:120px;font-size:11px;padding:3px 6px">
+          <button type="button" class="mini" id="vdiradd">添加</button>
+          <button type="button" class="mini" id="vdirclear" title="清空 = 不限方向">清空</button>
+        </div>
+      </div>`)}
+      ${fld("存放目录", `<input data-p="output.video_root" value="${esc(out.video_root || "")}" placeholder="留空 = 笔记库根目录下的 _videos" style="flex:1">`)}
+      ${fld("单个文件上限", `<input type="number" data-p="limits.max_download_mb" value="${Number(lim.max_download_mb) || 200}" min="1"> MB（超了这条就跳过，不下载）`)}
+    </details>
+
+    <details class="grp" data-grp="limits"><summary>上限（一轮和队列）</summary>
+      ${fld("一轮最多评", `<input type="number" data-p="limits.max_items_per_run" value="${Number(lim.max_items_per_run) || 30}" min="1"> 条（每条约一次 API 调用，这就是一轮的花钱上限）`)}
+      ${fld("队列上限", `<input type="number" data-p="limits.max_queue" value="${Number(lim.max_queue) || 0}" min="0" step="50"> 条（超了丢最旧的；0 = 不限）`)}
+      ${fld("说明", `<span style="color:var(--dim2);font-size:12px">其他额度在各自那一组：每天最多<b>自动跑</b>在「自动跑」、每天最多<b>发评论</b>在「写评论」、一轮最多<b>转写</b>在「转写」、单个文件上限在「下载原文件」</span>`)}
+    </details>`;
+  // 流水线三格的状态摘要
+  // （同 renderSrcArea 里的说明：只数「真在抓的」，不是「配置里有几个」）
+  const onSrc = SRCS.filter(srcIsLive).length;
+  if ($("sfetch")) $("sfetch").textContent = onSrc + " 个源";
+  if ($("sjudge")) {
+    // ⚠️ 这里原来显示「≥N 分」（读 judge.min_tier）。
+    // 但那个设置 2026-11-22 已经删了——它在新格式下不参与写笔记，
+    // 继续显示一个界面上改不了的值等于骗人。改成显示**开关状态**。
+    $("sjudge").textContent = (j.enabled === false) ? "已关" : "已开";
+  }
+  if ($("swrite")) $("swrite").textContent = out.notes_root ? "写目录" : "只记账本";
+  // ④ 的 body：把输出目录直接摆出来，不用打开设置才知道写到哪
+  const np = $("snotespath");
+  if (np) {
+    np.textContent = out.notes_root || "没配输出目录（只记账本）";
+    np.title = out.notes_root || "在「设置 → 输出与上限 → 笔记库根目录」里配";
+  }
+  // ④ 反映两个开关：下不下原文件 / 转不转写。详略是按档配的，主区一个下拉表达不了。
+  // （原来这里有两行一模一样的 `fdlvideo` 赋值，是重复，2026-11-24 删掉一行）
+  if ($("fdlvideo")) $("fdlvideo").value = out.download_video ? "1" : "0";
+  if ($("fasr")) $("fasr").value = ((CFG || {}).asr || {}).enabled ? "1" : "0";
+  // 自动跑状态块和各能力状态条刚渲染出来（内容还是占位），各填一次
+  fillAutoState();
+  fillCapStates();
+  // 阅览器列表（2026-11-24）：DOM 刚生成，要在这里画一次
+  renderViewers();
+  renderJudgeModel(d);
+  // 强度下拉：从 max_tokens / temperature 反查当前落在哪一档
+  { const st = $("judgestrength"); if (st) st.value = judgeStrengthOf(j); }
+  renderChatModelSel(d);
+  // 转写模型面板：本机 / 云端**并列**在一个列表里。
+  // 两边的模型存在不同字段（本机 asr.model、云端 asr.api.model），按当前引擎取。
+  ASR_ENGINE_CUR = String(a.engine || "local").toLowerCase() === "api" ? "api" : "local";
+  ASR_MODEL_CUR = ASR_ENGINE_CUR === "api"
+    ? String((a.api || {}).model || "").trim()
+    : String(a.model || "").trim();
+  renderAsrModelList("");
+  { const sz = $("asrsize"); if (sz) sz.value = String(a.model || "").trim(); }
+  fillAsrSizeHint();
+  fillNoteState();
+  fillAutoCost();
+  // 视频方向标签：值从配置来，点选后由 renderVideoDirs 自己维护
+  VIDEO_DIRS = (out.video_dirs || []).slice();
+  renderVideoDirs();
+
+  renderSrcArea();
+  renderChatModel(d);
+  applySettingsScope();     // 弹窗若开着且只显示一组，重建后要恢复
+  $("cfg").value = JSON.stringify(d || {}, null, 2);
+}
+
+function collectConfig() {
+  stashSrc();
+  // ⚠️ 别过滤空源：刚加的「空白/自己填」还没填地址，过滤掉就等于「保存一下就没了」。
+  // 空的源在抓取时会被跳过（pipeline.fetch_all 里那段），不会当成抓取失败。
+  const out = {sources: SRCS};
+  document.querySelectorAll("#cfgform [data-p]").forEach((f) => {
+    const path = f.dataset.p;
+    let val;
+    if (f.type === "checkbox") val = f.checked;
+    else if (f.type === "number") val = Number(f.value || 0);
+    else val = f.value;
+    // key 留空或仍是打码值（含 *）= 不改，别拿它覆盖真值。
+    // asr.api.key 是转写服务的 key，命名不是 api_key，单独放过这一条。
+    if ((path.endsWith("api_key") || path === "asr.api.key")
+        && (!val || String(val).includes("*"))) return;
+    if (/\.(min_tier|max_per_run|max_seconds|max_items_per_run)$/.test(path)) val = Number(val);
+    const ks = path.split(".");
+    let cur = out;
+    for (let i = 0; i < ks.length - 1; i++) {
+      cur[ks[i]] = cur[ks[i]] || {};
+      cur = cur[ks[i]];
+    }
+    cur[ks[ks.length - 1]] = val;
+  });
+  // 视频方向不是普通表单控件（是标签），单独拼进配置
+  out.output = out.output || {};
+  out.output.video_dirs = VIDEO_DIRS.slice();
+  return out;
+}
+
+function addSource() {
+  stashSrc();
+  SRCS.push({name: "新数据源", type: "auto", quota: 1, enabled: true});
+  SRC_IDX = SRCS.length - 1;
+  renderSrcArea();
+}
+
+/** 模板面板：点一个就加进当前配置（还没保存，预览区能先看到）。 */
+async function openTemplates() {
+  const box = $("tplbox");
+  if (!box) return;
+  if (box.style.display !== "none") { box.style.display = "none"; return; }
+  box.style.display = "";
+  box.innerHTML = '<div style="color:var(--dim2);font-size:11px;padding:6px 0">读取模板…</div>';
+  const d = await hit("/api/source-templates");
+  const tpls = (d && d.templates) || [];
+  if (!tpls.length) {
+    box.innerHTML = '<div style="color:var(--bad);font-size:11px">没有模板</div>';
+    return;
+  }
+  box.innerHTML =
+    '<div style="color:var(--dim2);font-size:11px;margin:6px 0 4px">点一个加到当前配置（还要点保存才生效）：</div>' +
+    tpls.map((t, i) =>
+      `<div class="tpl" data-t="${i}"><span class="tn">${esc(t.name)}</span>` +
+      `<span class="tt">${esc(t.type)}</span>` +
+      `<span class="tu">${esc(t.url || t.keyword || (t.mid ? "mid " + t.mid : ""))}</span></div>`
+    ).join("");
+  box.querySelectorAll("[data-t]").forEach((el) => {
+    el.addEventListener("click", () => addFromTemplate(tpls[Number(el.dataset.t)]));
+  });
+}
+
+function addFromTemplate(tpl) {
+  stashSrc();
+  const s = JSON.parse(JSON.stringify(tpl));
+  s.enabled = true;
+  SRCS.push(s);
+  SRC_IDX = SRCS.length - 1;
+  renderSrcArea();
+  const box = $("tplbox");
+  if (box) box.style.display = "none";
+  say("已加入「" + (tpl.name || "模板") + "」，记得点保存", "ok");
+}
+
+/** 「这条源现在能不能用」——真抓一次，当场出结果。 */
+async function testSource() {
+  stashSrc();
+  const s = SRCS[SRC_IDX];
+  if (!s) { say( "还没有数据源", "info"); return; }
+  const nm = s.name || "这条源";
+  say( "正在测「" + nm + "」…", "info");
+  const d = await hit("/api/source-test", {
+    label: "测试这个源",
+    method: "POST", body: JSON.stringify({source: s}),
+  });
+  if (!d.ok) {
+    say( "「" + nm + "」测不通：" + (d.error || "未知"), "err");
+    if (d.hint) say( "→ " + d.hint, "info");
+    return;
+  }
+  // 类型选的是「自动」→ 后端已经认出真实格式，把下拉改掉，省得下次再认一遍
+  let note = "";
+  if (d.detected) {
+    if (SRCS[SRC_IDX]) SRCS[SRC_IDX].type = d.detected;
+    const sel = document.querySelector('#srcedit [data-k="type"]');
+    if (sel) sel.value = d.detected;
+    note = "（类型认成 " + d.detected + "，已填好）";
+  }
+  const ex = (d.sample && d.sample.length) ? "，例：" + d.sample[0].slice(0, 40) : "";
+  say( "「" + nm + "」通了：抓到 " + d.count + " 条" + ex + note, "ok");
+}
+
+/** 「自己填」类模板：地址、关键词、UP 的 mid、模式全都没有 —— 加进来是空的，得让人填。
+ *  ⚠️ B站那两个模板 url 也是空的，但它们带了 `mode`（search / up），不算空模板。 */
+function isBlankTpl(t) { return !t.url && !t.keyword && !t.mid && !t.mode; }
+
+/** 从主界面下拉里选模板 → **立刻存进配置**（主界面没有「保存」按钮，不该让人再去设置点一次） */
+async function addTemplateDirect(tpl) {
+  // 先拉一次最新的源列表：POST 传的是整份 sources，拿本地 CFG 覆盖会把别处刚删掉的源又写回来
+  const fresh = await hit("/api/config");
+  const cur = ((fresh.ok && fresh.config && fresh.config.sources) ||
+    (CFG || {}).sources || []).slice();
+  const blank = isBlankTpl(tpl);
+  // 空白模板要能加多条（每条自己的地址），名字自动编号；其余模板重名算重复
+  let nm = tpl.name;
+  if (blank) {
+    let n = 2;
+    while (cur.some((s) => (s.name || "") === nm)) nm = tpl.name + " " + n++;
+  } else if (cur.some((s) => (s.name || "") === nm)) {
+    say( "「" + nm + "」已经在配置里了", "info");
+    return;
+  }
+  const s = Object.assign({}, tpl, {name: nm, enabled: true});
+  const d = await hit("/api/config", {
+    method: "POST", body: JSON.stringify({config: {sources: cur.concat([s])}}),
+  });
+  if (!d.ok) { say( "添加失败：" + (d.error || "未知"), "err"); return; }
+  // ⚠️ 先 loadConfig 再说话：loadConfig 末尾会 say("配置已读取")，后说的才留得住
+  await loadConfig();
+  if (blank) {
+    // 空模板加进来是空的 —— 直接把设置开到这一条，光标落地址框，省得人到处找在哪填
+    SRC_IDX = Math.max(0, SRCS.length - 1);
+    renderSrcArea();
+    openSettingsTo("src");
+    // 弹窗刚从 hidden 变可见的同一帧里 focus 会被浏览器重置掉，等一帧再落光标
+    setTimeout(() => {
+      const f = document.querySelector('#srcedit [data-k="url"]');
+      if (f) { try { f.focus(); } catch (e) { /* 聚焦失败不影响主流程 */ } }
+    }, 50);
+    say( "已加「" + nm + "」，把地址填上，点「测一下」验证通不通", "info");
+    return;
+  }
+  say( "已添加「" + nm + "」", "ok");
+}
+
+function delSource() {
+  if (!SRCS.length) return;
+  stashSrc();
+  SRCS.splice(SRC_IDX, 1);
+  SRC_IDX = Math.max(0, SRC_IDX - 1);
+  renderSrcArea();
+}
+
+async function loadConfig() {
+  const d = await hit("/api/config");
+  if (!d.ok) { say("读配置失败：" + d.error, "err"); return; }
+  await loadModels();            // 先拉清单：按钮要显示「DeepSeek Chat」而不是 deepseek-chat
+  await loadTemplates();         // 数据源下拉要能直接列出「可添加的」
+  renderConfig(d.config);
+  renderSrcList(d.config);
+  renderDirections();
+  loadCaps();
+  loadAutostart();       // 自启状态是独立接口（要问计划任务），别混进 renderConfig
+  say("配置已读取", "ok");
+}
+
+let PENDING_TPL = null;        // 正在等用户填地址/关键词的模板
+let PENDING_EDIT = -1;         // >=0 = 改已配置的那一条（空源补全），-1 = 新增
+
+/** 这个模板要用户补什么？不用补返回 null。 */
+function tplNeed(t) {
+  if (!t) return null;
+  if (isBlankTpl(t)) return {k: "url",
+    ph: t.placeholder || "填 RSS 或网页地址，例如 https://example.com/feed"};
+  if (t.type === "bili") {
+    if (t.mode === "search" && !t.keyword) return {k: "keyword", ph: "填搜索关键词，例如 缺氧"};
+    if (t.mode === "up" && !t.mid) return {k: "mid", ph: "填 UP 主的 mid（纯数字）"};
+  }
+  return null;
+}
+
+function closeSrcDD() { const l = $("srcdd-list"); if (l) l.hidden = true; }
+
+/** 已配置源的概况：类型 · 地址 · 关键词 · 配额 */
+function showSrcMeta(s) {
+  const m = $("srcmeta");
+  if (!m) return;
+  s = s || {};
+  const parts = [];
+  if (s.type) parts.push(s.type);
+  if (s.url) parts.push(s.url.replace(/^https?:\/\//, "").slice(0, 34));
+  if (s.keyword) parts.push("关键词 " + s.keyword);
+  if (s.mid) parts.push("mid " + s.mid);
+  if (parts.length) parts.push((Number(s.quota) || 1) + " 条/轮");
+  m.textContent = parts.join(" · ");
+}
+
+/** ① 数据源：已配置的 + 可添加的模板，都在这个自绘下拉里。
+ *  自绘的原因：原生 select 的展开列表只能走系统样式（白底蓝条），跟暗色主题不搭。 */
+function renderSrcList(cfg) {
+  const list = $("srcdd-list");
+  if (!list) return;
+  const srcs = (cfg && cfg.sources) || [];
+  const have = new Set(srcs.map((s) => s.name || ""));
+  const addable = SOURCE_TEMPLATES.filter((t) => isBlankTpl(t) || !have.has(t.name));
+  let html = "";
+  if (srcs.length) {
+    html += '<div class="ddgrp">已配置（点开可看 / 补）</div>' +
+      srcs.map((s, i) =>
+        `<div class="dditem" data-i="${i}" title="${esc(s.url || s.keyword || "")}">` +
+        `<span class="ddname">${esc(s.name || ("源 " + (i + 1)))}</span>` +
+        `${tplNeed(s) ? '<span class="ddtag need">需填</span>' : ""}` +
+        `${s.enabled === false ? '<span class="ddtag">停用</span>' : ""}` +
+        `<button class="ddgo" data-go="${i}" title="立即只抓这一个源（不抓别的）"` +
+        ` style="margin-left:6px;padding:0 6px;font-size:10px;flex:none;` +
+        `background:var(--surface);border:1px solid var(--line);border-radius:5px;` +
+        `color:var(--fg);cursor:pointer">抓</button></div>`).join("");
+  }
+  if (addable.length) {
+    html += '<div class="ddgrp">可添加（选中即加）</div>' +
+      addable.map((t) =>
+        `<div class="dditem" data-tpl="${esc(t.name)}">` +
+        `<span class="ddname">＋ ${esc(t.name)}</span>` +
+        `${tplNeed(t) ? '<span class="ddtag need">需填</span>' : ""}</div>`).join("");
+  }
+  list.innerHTML = html || '<div class="ddgrp">（没有可用源）</div>';
+
+  list.onclick = (e) => {
+    // 每行的「抓」按钮：**只抓这一个源**（2026-11-25 加，代-1 建议「主战场是每行」）
+    const go = e.target.closest(".ddgo");
+    if (go) {
+      e.stopPropagation();
+      const gs = srcs[Number(go.dataset.go)] || {};
+      closeSrcDD();
+      // 复用 action()：它自带进度条、按钮禁用和结果提示，不用另写一套
+      action("/api/fetch", "抓「" + (gs.name || "") + "」", { sources: [gs.name] });
+      return;
+    }
+    const it = e.target.closest(".dditem");
+    if (!it) return;
+    closeSrcDD();
+    const cur = $("srcdd-cur");
+    if (it.dataset.i !== undefined) {                 // 已配置的 → 看概况
+      const idx = Number(it.dataset.i);
+      const s = srcs[idx] || {};
+      if (cur) cur.textContent = s.name || "选一个源";
+      showSrcMeta(s);
+      if (tplNeed(s)) openSrcFill(s, idx);            // 空源：就地补全，别只给个概况
+      return;
+    }
+    const t = SOURCE_TEMPLATES.find((x) => x.name === it.dataset.tpl);
+    if (!t) return;
+    if (cur) cur.textContent = "＋ " + t.name;
+    if (tplNeed(t)) openSrcFill(t);                   // 要补地址/关键词 → 就地给输入框
+    else addTemplateDirect(Object.assign({}, t, {enabled: true}));
+  };
+}
+
+/** 选中「需填」的模板：就地出输入框，填完才写进配置 */
+function openSrcFill(t, idx) {
+  PENDING_TPL = t;
+  PENDING_EDIT = (idx === undefined || idx === null) ? -1 : Number(idx);
+  const need = tplNeed(t) || {};
+  const box = $("srcfill"), inp = $("srcfill-in");
+  if (!box || !inp) return;
+  inp.value = "";
+  inp.placeholder = need.ph || "";
+  box.style.display = "";
+  inp.focus();
+  const ok = $("srcfill-ok");
+  if (ok) ok.textContent = PENDING_EDIT >= 0 ? "保存" : "添加";
+  const m = $("srcmeta");
+  if (m) m.textContent = PENDING_EDIT >= 0 ? "补全这一条，点「保存」" : "填好后点「添加」";
+}
+
+function closeSrcFill() {
+  PENDING_TPL = null;
+  PENDING_EDIT = -1;
+  const ok = $("srcfill-ok");
+  if (ok) ok.textContent = "添加";
+  const box = $("srcfill"), inp = $("srcfill-in");
+  if (box) box.style.display = "none";
+  if (inp) inp.value = "";
+  const m = $("srcmeta");
+  if (m) m.textContent = "";
+}
+
+/** 用户输入 → 要写进配置的字段。返回 {patch, err} */
+function fillPatch(t, v) {
+  const need = tplNeed(t) || {k: "url"};
+  if (need.k === "url") {
+    if (!/^https?:\/\//i.test(v)) return {err: "地址要以 http:// 或 https:// 开头"};
+    const patch = {url: v, type: "auto"};                 // auto = 保存时按地址现场认格式
+    if (/^空白/.test(t.name || "")) patch.name = hostOf(v); // 「空白（自己填）」按域名起名
+    return {patch};
+  }
+  if (need.k === "keyword") return {patch: {keyword: v}};
+  if (need.k === "mid") {
+    if (!/^\d+$/.test(v)) return {err: "mid 是纯数字"};
+    return {patch: {mid: Number(v)}};
+  }
+  return {patch: {}};
+}
+
+async function commitSrcFill() {
+  if (!PENDING_TPL) return;
+  const inp = $("srcfill-in");
+  const v = ((inp && inp.value) || "").trim();
+  if (!v) { if (inp) inp.focus(); say( "先填内容再点添加", "err"); return; }
+  const t = PENDING_TPL;
+  const got = fillPatch(t, v);
+  if (got.err) { say( got.err, "err"); return; }
+
+  if (PENDING_EDIT >= 0) {                       // ── 改已配置的那一条 ──
+    const fresh = await hit("/api/config");
+    const cur = ((fresh.ok && fresh.config && fresh.config.sources) || []).slice();
+    const at = cur.findIndex((s) => (s.name || "") === (t.name || ""));
+    if (at < 0) {
+      say( "那条源已经不在配置里了，刷新一下", "err");
+      closeSrcFill(); await loadConfig(); return;
+    }
+    const nm = got.patch.name || cur[at].name;
+    cur[at] = Object.assign({}, cur[at], got.patch, {name: nm, enabled: true});
+    closeSrcFill();
+    const d = await hit("/api/config", {
+      method: "POST", body: JSON.stringify({config: {sources: cur}}),
+    });
+    if (!d.ok) { say( "保存失败：" + (d.error || "未知"), "err"); return; }
+    await loadConfig();
+    say( "已补全「" + nm + "」", "ok");
+    return;
+  }
+
+  const s = Object.assign({}, t, got.patch, {enabled: true});
+  closeSrcFill();
+  await addTemplateDirect(s);
+}
+
+function hostOf(u) {
+  try { return new URL(u).host.replace(/^www\./, ""); } catch (e) { return "新数据源"; }
+}
+
+/** ② 抓取方向：关键词标签，点 × 少抓一路，输入框回车加一路。 */
+function renderDirections() {
+  const box = $("dirkw");
+  if (!box) return;
+  const dirs = ((CFG || {}).fetch || {}).directions || [];
+  // 没选方向就什么都不显示——方向本来就在下面的池里，别多一句「还没有方向」
+  box.innerHTML = dirs.map((k, i) =>
+    `<span class="kwtag">${esc(k)}<button class="kwx" data-delkw="${i}" title="不再抓这个方向">×</button></span>`
+  ).join("");
+  box.style.display = dirs.length ? "" : "none";
+  box.querySelectorAll("[data-delkw]").forEach((b) => {
+    b.addEventListener("click", () =>
+      saveDirections(dirs.filter((_, i) => i !== Number(b.dataset.delkw))));
+  });
+  // ② 节点上的摘要：**直接显示方向名**，不要只说「N 个关键词」——主界面得能看见抓什么
+  const cnt = $("sdircount");
+  if (cnt) {
+    const line = dirs.join("、");
+    cnt.textContent = dirs.length
+      ? (line.length > 46 ? line.slice(0, 46) + "…" : line)
+      : "跑全部源";
+    cnt.title = line;
+  }
+  // 抓取参数就地可改（不再跳一层设置）
+  const fc = (CFG || {}).fetch || {};
+  if ($("fproxy")) $("fproxy").value = fc.proxy || "";
+  if ($("ftimeout")) $("ftimeout").value = Number(fc.timeout) || 25;
+  if ($("fretries")) $("fretries").value = Number(fc.retries) || 2;
+  // 淘汰策略
+  const rules = fc.pool_rules || {};
+  if ($("rulemote")) $("rulemote").value = Number(rules.demote_after_zero) || 3;
+  if ($("rulepromote")) $("rulepromote").value = Number(rules.promote_after_ok) || 2;
+  if ($("ruleretire")) $("ruleretire").value = Number(rules.retire_after_zero) || 5;
+  // 自动调整：池子驱动抓取
+  if ($("autodirs")) $("autodirs").checked = fc.auto_dirs_pool !== false;
+  if ($("autodirsmax")) $("autodirsmax").value = Number(fc.auto_dirs_max) || 5;
+  if ($("autodirsper")) $("autodirsper").value = Number(fc.auto_dirs_keywords_per) || 1;
+  if ($("autodirhint")) {
+    const mainN = (fc.direction_pool || []).filter((d) => (d.level || "main") === "main"
+                                                     && !d.retired).length;
+    $("autodirhint").textContent = mainN
+      ? "主池现在有 " + mainN + " 个方向能参与（观察池和已停用的不参与）"
+      : "主池现在没有可用方向";
+  }
+  // 自动调整：来源配额
+  const sr = fc.source_rules || {};
+  if ($("srcboost")) $("srcboost").value = Math.round((Number(sr.boost_rate) || 0.2) * 100);
+  if ($("srcboostruns")) $("srcboostruns").value = Number(sr.boost_after_runs) || 5;
+  if ($("srchalve")) $("srchalve").value = Math.round((Number(sr.halve_rate) || 0.05) * 100);
+  if ($("srchalveruns")) $("srchalveruns").value = Number(sr.halve_after_runs) || 10;
+  if ($("srcretire")) $("srcretire").value = Number(sr.retire_after_zero_runs) || 10;
+  if ($("srccool")) $("srccool").value = Number(sr.cooldown_hours) || 24;
+  // ② 节点的 body：主池前几个方向做成只读 chip，让 ② 和 ①③ 一样是「标题行 + 一行内容」
+  const chips = $("sdirchips");
+  const more = $("sdirmore");
+  if (chips && more) {
+    const pool = fc.direction_pool || [];
+    const byLv = (lv) => pool.filter((d) => (d.level || "main") === lv);
+    const main = byLv("main").slice()
+      .sort((a, b) => (Number(b.weight) || 1) - (Number(a.weight) || 1));
+    const show = main.slice(0, 3);
+    chips.innerHTML = show.length
+      ? show.map((d) => `<span class="dchip${(Number(d.weight) || 1) > 1 ? " w" : ""}" ` +
+          `title="${esc((d.keywords || []).join("、"))}">${esc(d.name)}</span>`).join("")
+      : '<span class="dchip">池里还没有方向</span>';
+    more.textContent = main.length > show.length ? "+" + (main.length - show.length) : "";
+    const body = $("sdirbody");
+    if (body) {
+      body.title = "主池 " + main.length + " 个 · 候选 " + byLv("candidate").length +
+        " 个 · 观察 " + byLv("observe").length + " 个（点「打开」管理）";
+    }
+  }
+  renderPool();
+}
+
+/** 方向池：按级别分栏，栏内紧凑标签流（权重高的栏在前）。 */
+function renderPool() {
+  const box = $("poollist");
+  if (!box) return;
+  const fc = (CFG || {}).fetch || {};
+  const pool = fc.direction_pool || [];
+  const dirs = fc.directions || [];
+  const LV = [["main", "主池（正常轮转）"], ["candidate", "候选池（试用）"],
+              ["observe", "观察池（不跑）"]];
+  let html = "";
+  LV.forEach(([lv, label]) => {
+    const items = pool.map((d, i) => ({d: d, i: i}))
+      .filter((x) => (x.d.level || "main") === lv)
+      // 栏内按权重降序——权重高的排前面（心理/技术工具各占 2 槽）
+      .sort((a, b) => (Number(b.d.weight) || 1) - (Number(a.d.weight) || 1));
+    html += `<div class="nsum" style="margin:6px 0 3px">${label}：${items.length}</div>`;
+    if (!items.length) {
+      html += '<div style="color:var(--dim2);font-size:11px;margin-bottom:4px">（空）</div>';
+      return;
+    }
+    html += '<div class="poolwrap">' + items.map((x) => {
+      const kws = x.d.keywords || [];
+      const w = Number(x.d.weight) || 1;
+      const allIn = kws.length && kws.every((k) => dirs.includes(k));
+      return `<span class="pooltag${lv === "observe" ? " obs" : ""}" title="${esc(kws.join("、"))}">` +
+        `<span class="pname">${esc(x.d.name)}</span>` +
+        `<button class="mini wbtn" data-weight="${x.i}" title="权重（点一下：1→2→3→1）">×${w}</button>` +
+        (lv === "observe" ? "" : `<button class="mini" data-addpool="${x.i}">${allIn ? "✓" : "＋"}</button>`) +
+        `<button class="mini" data-delpool="${x.i}">×</button></span>`;
+    }).join("") + "</div>";
+  });
+  box.innerHTML = html;
+  box.querySelectorAll("[data-weight]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const i = Number(b.dataset.weight);
+      const w = Number(pool[i].weight) || 1;
+      const nw = w >= 3 ? 1 : w + 1;
+      savePool(pool.map((d, k) => (k === i ? Object.assign({}, d, {weight: nw}) : d)));
+    });
+  });
+  box.querySelectorAll("[data-addpool]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const d = pool[Number(b.dataset.addpool)];
+      const add = (d.keywords || []).filter((k) => !dirs.includes(k));
+      if (!add.length) { say( "这组关键词已经在方向里了", "info"); return; }
+      saveDirections([...dirs, ...add]);
+    });
+  });
+  box.querySelectorAll("[data-delpool]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const i = Number(b.dataset.delpool);
+      if (!confirm("从池里删掉「" + pool[i].name + "」？")) return;
+      savePool(pool.filter((_, k) => k !== i));
+    });
+  });
+}
+
+async function savePool(list) {
+  const d = await hit("/api/config", {
+    method: "POST", body: JSON.stringify({config: {fetch: {direction_pool: list}}}),
+  });
+  if (!d.ok) { say( "保存方向池失败：" + (d.error || ""), "err"); return; }
+  CFG = Object.assign({}, CFG || {},
+    {fetch: Object.assign({}, (CFG || {}).fetch || {}, {direction_pool: list})});
+  notifyConfigChange("fetch.direction_pool", list);
+}
+
+/** 方向弹窗里的行内提示。
+ *
+ *  ⚠️ 不能用 `bubble()`——那个写进右侧对话区。用户在「抓取方向」弹窗里操作时
+ *  看不到对话区，于是「提示一闪而过」= 「点了没反应」。（2026-11-22 用户报「加入候选池用不了」）
+ */
+function dirHint(msg, kind) {
+  const el = $("dirhint");
+  if (!el) return;
+  el.textContent = msg || "";
+  el.style.color = kind === "err" ? "#e5534b" : (kind === "ok" ? "#3fb950" : "var(--dim2)");
+  clearTimeout(dirHint._t);
+  if (msg) dirHint._t = setTimeout(() => { el.textContent = ""; }, 5000);
+}
+
+async function addPoolDir() {
+  const name = ($("newname").value || "").trim();
+  const kw = ($("newkws").value || "").split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+  if (!name) { dirHint("先填一个方向名", "err"); $("newname").focus(); return; }
+  if (!kw.length) { dirHint("关键词不能空——这是这个方向靠什么搜，用逗号分隔", "err"); $("newkws").focus(); return; }
+  const pool = ((CFG || {}).fetch || {}).direction_pool || [];
+  if (pool.some((d) => d.name === name)) { dirHint("已经有同名方向了：" + name, "err"); return; }
+  await savePool([...pool, {name: name, keywords: kw, level: "candidate"}]);
+  $("newname").value = "";
+  $("newkws").value = "";
+  dirHint("已加入候选池：" + name + "（在「候选池（试用）」那一栏）", "ok");
+}
+
+async function savePoolRules(quiet) {
+  const rules = {
+    demote_after_zero: Number($("rulemote").value) || 3,
+    promote_after_ok: Number($("rulepromote").value) || 2,
+    retire_after_zero: Number($("ruleretire").value) || 5,
+  };
+  const d = await hit("/api/config", {
+    method: "POST", body: JSON.stringify({config: {fetch: {pool_rules: rules}}}),
+  });
+  if (!d.ok) { dirHint("保存策略失败：" + (d.error || ""), "err"); return; }
+  CFG = Object.assign({}, CFG || {},
+    {fetch: Object.assign({}, (CFG || {}).fetch || {}, {pool_rules: rules})});
+  notifyConfigChange("fetch.pool_rules", rules);
+  // quiet = 自动保存时别弹提示，改一个数就弹一次太吵
+  if (!quiet) {
+    dirHint("淘汰策略已保存（连续 " + rules.demote_after_zero + " 轮零产出降级）", "ok");
+  }
+}
+
+async function saveAutoTune(quiet) {
+  // 两组「软件自己算」的参数：池子参与抓取 + 来源按产出率调配额。
+  // 界面上不再藏成配置文件里的字段——它们是会影响抓取行为的旋钮。
+  const fc = {
+    auto_dirs_pool: $("autodirs") ? $("autodirs").checked : true,
+    auto_dirs_max: Number($("autodirsmax").value) || 0,
+    auto_dirs_keywords_per: Math.max(1, Number($("autodirsper").value) || 1),
+    source_rules: {
+      boost_rate: Math.max(0, Number($("srcboost").value) || 0) / 100,
+      boost_after_runs: Math.max(1, Number($("srcboostruns").value) || 5),
+      halve_rate: Math.max(0, Number($("srchalve").value) || 0) / 100,
+      halve_after_runs: Math.max(1, Number($("srchalveruns").value) || 10),
+      retire_after_zero_runs: Math.max(1, Number($("srcretire").value) || 10),
+      cooldown_hours: Math.max(1, Number($("srccool").value) || 24),
+      // max_quota 不放在界面上：它不是「策略」而是安全阀，极少需要动
+      max_quota: Number(((CFG || {}).fetch || {}).source_rules
+                        && ((CFG || {}).fetch || {}).source_rules.max_quota) || 10,
+    },
+  };
+  const d = await hit("/api/config", {
+    method: "POST", body: JSON.stringify({config: {fetch: fc}}),
+  });
+  if (!d.ok) { dirHint("保存自动调整失败：" + (d.error || ""), "err"); return; }
+  CFG = Object.assign({}, CFG || {},
+    {fetch: Object.assign({}, (CFG || {}).fetch || {}, fc)});
+  notifyConfigChange("fetch", fc);
+  if (!quiet) {
+    dirHint("自动调整已保存（主池每轮最多补 " + fc.auto_dirs_max + " 个方向）", "ok");
+  }
+}
+
+async function saveFetchParams(quiet) {
+  const patch = {
+    proxy: ($("fproxy").value || "").trim(),
+    timeout: Number($("ftimeout").value) || 25,
+    retries: Number($("fretries").value) || 0,
+  };
+  const d = await hit("/api/config", {
+    method: "POST", body: JSON.stringify({config: {fetch: patch}}),
+  });
+  if (!d.ok) { dirHint("保存失败：" + (d.error || "未知"), "err"); return; }
+  CFG = Object.assign({}, CFG || {},
+    {fetch: Object.assign({}, (CFG || {}).fetch || {}, patch)});
+  notifyConfigChange("fetch", patch);
+  if (!quiet) {
+    dirHint("抓取参数已保存（代理 " + (patch.proxy || "无") +
+      "，超时 " + patch.timeout + " 秒，重试 " + patch.retries + " 次）", "ok");
+  }
+}
+
+async function saveDirections(list) {
+  const d = await hit("/api/config", {
+    method: "POST",
+    body: JSON.stringify({config: {fetch: {directions: list}}}),
+  });
+  if (!d.ok) { say( "改方向失败：" + (d.error || ""), "err"); return; }
+  CFG = Object.assign({}, CFG || {},
+    {fetch: Object.assign({}, (CFG || {}).fetch || {}, {directions: list})});
+  notifyConfigChange("fetch.directions", list);
+  say( "方向已更新（" + (list.length ? list.join("、") : "无") + "）", "ok");
+}
+
+let SETTINGS_SCOPE = null;
+
+/** 分组名兜底：CAP_ITEMS 只覆盖能力开关（转写/写评论/自动跑），其余组靠这张表，别落到「这项」 */
+const GRP_LABEL = {
+  src: "数据源", judge: "评级", chat: "对话", asr: "转写",
+  write: "写评论", output: "笔记", video: "下载原文件", limits: "上限",
+  fetch: "抓取", auto: "自动跑",
+};
+
+/** 只显示某一组（齿轮进来的）；null = 全部（顶栏「设置」进来的）。 */
+function applySettingsScope() {
+  document.querySelectorAll("#cfgform [data-grp]").forEach((el) => {
+    el.style.display = (!SETTINGS_SCOPE || el.dataset.grp === SETTINGS_SCOPE) ? "" : "none";
+  });
+  const h = document.querySelector("#modal-settings .box h2");
+  if (h && h.firstChild && h.firstChild.nodeType === 3) {
+    const item = CAP_ITEMS.find((c) => c.grp === SETTINGS_SCOPE);
+    const lb = (item && item.label) || GRP_LABEL[SETTINGS_SCOPE] || "这项";
+    h.firstChild.nodeValue = SETTINGS_SCOPE ? (lb + " 设置") : "设置";
+  }
+  if (SETTINGS_SCOPE) {
+    const el = document.querySelector(`#cfgform [data-grp="${SETTINGS_SCOPE}"]`);
+    if (el) el.open = true;
+  }
+}
+
+function openSettings(show, scope) {
+  const m = $("modal-settings");
+  if (show === false) { m.hidden = true; return; }
+  SETTINGS_SCOPE = scope || null;
+  m.hidden = false;
+  applySettingsScope();
+  // 每次打开都回到顶部。
+  // 那个 .box 是可滚动的，上次关掉时的滚动位置会被浏览器记住——
+  // 数据源那组内容长，下次打开就直接停在半截，看起来像「数据源设置跑到最下面了」。
+  const box = m.querySelector(".box");
+  if (box) box.scrollTop = 0;
+}
+
+/** 齿轮：只管这一个功能，别把整份配置都摊出来。 */
+function openSettingsTo(grp) {
+  openSettings(true, grp);
+}
+
+function openTools(show) {
+  $("modal-tools").hidden = (show === false);
+  if (show !== false) loadTools();
+}
+
+/** 搜内容：B站 即时搜 + 本地账本合并；热门/排行只读。写操作在设置里开。 */
+function loadTools() {
+  const box = $("toolsbody");
+  if (!box) return;
+  box.innerHTML = `
+    <div class="row" style="align-items:center">
+      <button data-bilitab="hot">热门</button>
+      <button data-bilitab="rank">排行</button>
+      <input id="biliq" placeholder="搜内容：本地库（已判档）+ B站 即时搜" style="flex:1;min-width:150px">
+      <button id="biliqgo">搜索</button>
+    </div>
+    <div id="bililist" style="max-height:52vh;overflow:auto"></div>
+    <div style="color:var(--dim2);font-size:11px;margin-top:10px">
+      写操作（发评论 / 发动态）在「设置」里开，且每次发送要 confirm。
+    </div>`;
+  loadBili("hot");
+}
+
+function fmtNum(n) {
+  n = Number(n) || 0;
+  if (n >= 100000000) return (n / 100000000).toFixed(1) + " 亿";
+  if (n >= 10000) return (n / 10000).toFixed(1) + " 万";
+  return String(n);
+}
+
+async function loadBili(kind, q) {
+  const box = $("bililist");
+  if (!box) return;
+  box.innerHTML = '<div style="color:var(--dim2);font-size:12px;padding:8px">读取中…</div>';
+  let url = "/api/bili/" + kind;
+  if (kind === "search") url += "?q=" + encodeURIComponent(q || "");
+
+  // ⚠️ **不要在这里再查一次本地账本**（2026-11-25 踩）：
+  // `/api/bili/search` 内部**已经合并了本地结果**（返回里 `kind === "local"` 那批），
+  // 我一度以为它只搜 B站、又并了一次 `/api/search`，结果同一条内容出现两遍。
+  // 判据：**先看接口返回里有没有 `kind: "local"`**，有就说明它已经合过了。
+  const d = await hit(url);
+  if (!d.ok) {
+    box.innerHTML = '<div style="color:var(--bad);font-size:12px;padding:8px">' +
+      esc(d.error || "取不到") + "</div>";
+    return;
+  }
+  const items = d.items || [];
+  if (!items.length) {
+    box.innerHTML = '<div style="color:var(--dim2);font-size:12px;padding:8px">没有结果</div>';
+    return;
+  }
+  // 结果可能来自两处（2026-11-22）：本地账本（已判过档）+ B站 即时搜。
+  // **必须标出来源**——不然用户看到一条 "少数派" 的标题却带着「看这个 UP 主」的链接会莫名其妙。
+  box.innerHTML = items.map((it) => {
+    const isLocal = it.kind === "local";
+    const tier = isLocal && it.tier ? `<span class="tag" title="${esc(it.why || "")}">${it.tier} 档</span>` : "";
+    const tag = isLocal
+      ? `<span class="srctag">${esc(it.source || "本地")}</span>`
+      : `<span class="srctag bili">B站</span>`;
+    const meta = isLocal
+      ? `${tag}${tier}`
+      : `<a href="#" data-mid="${esc(it.mid || 0)}" title="看这个 UP 主">${esc(it.author)}</a> · ${fmtNum(it.play)}`;
+    return `<div class="bitem"><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>` +
+           `<span class="meta">${meta}</span></div>`;
+  }).join("");
+}
+
+/** 点作者名 → UP 主信息 + 最近 10 个作品。 */
+async function loadUser(mid) {
+  const box = $("bililist");
+  if (!box) return;
+  box.innerHTML = '<div style="color:var(--dim2);font-size:12px;padding:8px">读取 UP 信息…</div>';
+  const d = await hit("/api/bili/user?mid=" + encodeURIComponent(mid), {label: "查 UP 主"});
+  if (!d.ok) {
+    box.innerHTML = '<div style="color:var(--bad);font-size:12px;padding:8px">' +
+      esc(d.error || "取不到") + "</div>";
+    return;
+  }
+  const u = d.user || {};
+  const head = `<div style="padding:8px 9px;border-bottom:1px solid var(--line)">` +
+    `<b>${esc(u.name || "未知")}</b> ` +
+    `<span style="color:var(--dim2);font-size:11px">Lv${esc(u.level)} · mid ${esc(u.mid)}</span>` +
+    (u.sign ? `<div style="color:var(--dim2);font-size:11px;margin-top:4px">${esc(u.sign)}</div>` : "") +
+    `<div style="margin-top:6px"><button class="mini" id="backtolist">← 返回列表</button></div></div>`;
+  const vids = (d.videos || []).map((it) =>
+    `<div class="bitem"><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>` +
+    `<span class="meta">${fmtNum(it.play)}</span></div>`).join("");
+  box.innerHTML = head + (vids || '<div style="color:var(--dim2);font-size:12px;padding:8px">这个 UP 最近没有公开作品</div>');
+}
+
+/* 「查看内置标准」——按钮都是 renderConfig 生成的，必须委托 */
+$("cfgform").addEventListener("click", async (e) => {
+  if (e.target.id === "showstd") {
+    const box = $("stdbox");
+    if (!box) return;
+    const showing = box.style.display !== "none";
+    box.style.display = showing ? "none" : "block";
+    e.target.textContent = showing ? "看看内置的三档标准是什么" : "收起内置标准";
+    if (!showing) {
+      try {
+        const d = await hit("/api/judge/standard");
+        $("stdtext").textContent = d.text || "（空）";
+      } catch (err) {
+        $("stdtext").textContent = "读不到：" + err;
+      }
+    }
+    return;
+  }
+  if (e.target.id === "stdcopy") {
+    const ta = document.querySelector('#cfgform [data-p="judge.standard"]');
+    const src = $("stdtext");
+    if (!ta || !src) return;
+    ta.value = src.textContent || "";
+    // 手动触发 change，让它走统一的自动保存
+    ta.dispatchEvent(new Event("change", { bubbles: true }));
+    say("内置标准已填进框里，可以直接在上面改", "ok");
+  }
+});
+
+/* 点顶栏模型 chip：打开对话面板，再点一下它那个按钮把面板展开 */
+$("modelchip").addEventListener("click", (e) => {
+  e.stopPropagation();
+  // **直接开下拉**（2026-11-23 用户：「这个按钮也改成下拉」）。
+  // 之前是「打开对话面板再展开」，多一步，而且会把右栏挤出来。
+  toggleModelPanel(undefined, e.currentTarget);
+});
+
+$("toolsbody").addEventListener("click", (e) => {
+  const ua = e.target.closest("[data-mid]");
+  if (ua && ua.dataset.mid && ua.dataset.mid !== "0") {
+    e.preventDefault();
+    loadUser(ua.dataset.mid);
+    return;
+  }
+  if (e.target.id === "backtolist") { loadBili("hot"); return; }
+  const b = e.target.closest("[data-bilitab]");
+  if (b) { loadBili(b.dataset.bilitab); return; }
+  if (e.target.id === "biliqgo") {
+    const q = ($("biliq").value || "").trim();
+    if (q) loadBili("search", q);
+  }
+});
+$("toolsbody").addEventListener("keydown", (e) => {
+  if (e.target.id === "biliq" && e.key === "Enter") {
+    const q = e.target.value.trim();
+    if (q) loadBili("search", q);
+  }
+});
+
+/** 能力开关：**按钮就是开关**（点一下切 asr.enabled / write.enabled）。
+ *
+ * 三态：关（灰）/ 开且能用（绿）/ 开但用不了（红，tooltip 写原因）。
+ * 写评论是对外发送，打开时要确认一次——「按钮 = 授权」这条红线，靠确认挡住手滑。
+ */
+// ⚠️ **「转写」不在这里**（2026-11-24 删）：它在 ④ 写笔记栏有自己的下拉（`#fasr`），
+// 两处控制同一个 `asr.enabled` 就是两个真相源——改了一处另一处不更新，
+// 用户会以为「开了没生效」。转写在语义上属于「写笔记的素材准备」，留在 ④ 更对。
+const CAP_ITEMS = [
+  {key: "write", label: "写评论", grp: "write", desc: "对外发评论，需要登录态"},
+  {key: "auto", label: "自动跑", grp: "auto", desc: "按间隔自己跑抓取 + 评级（会花钱）"},
+];
+let CAP_STATE = {};
+
+async function loadCaps() {
+  const el = $("caps");
+  if (!el) return;
+  const d = await hit("/api/capabilities");
+  if (!d.ok || !d.capabilities) { el.innerHTML = ""; return; }
+  CAP_STATE = d.capabilities;
+  // ⚠️ 拉完要顺手刷一次设置里的状态条：`renderConfig` 里是先 `fillCapStates()` 再
+  // `loadCaps()`，而后者是异步的——不在这里补一下，状态条会永远显示「上一次」的结论。
+  fillCapStates();
+  fillAsrSizeHint();
+  el.innerHTML = CAP_ITEMS.map((c) => {
+    const v = CAP_STATE[c.key] || {};
+    const on = !!v.enabled;
+    const bad = on && !v.ok;
+    const cls = bad ? "bad" : (on ? "on" : "");
+    const tip = bad ? (v.reason || "打不开") : (on ? "已打开，点击关闭" : (c.desc || ""));
+    return `<span class="sw-wrap">` +
+      `<button class="sw ${cls}" data-cap="${c.key}" title="${esc(tip)}">${c.label}</button>` +
+      `<button class="swgear" data-gear="${c.grp}" title="${c.label}设置">⚙</button></span>`;
+  }).join("");
+  // 评级要是「开着但没 key」，③ 卡片上直接标出来——这种状态下点了也评不出来，只会白等
+  const jc = CAP_STATE.judge || {};
+  const sj = $("sjudge");
+  if (sj && jc.enabled && !jc.ok) {
+    sj.textContent = "缺 API key";
+    sj.style.color = "var(--bad)";
+    sj.title = jc.reason || "";
+  }
+  fillCapStates();
+}
+
+async function toggleCap(key) {
+  const cur = !!(CAP_STATE[key] || {}).enabled;
+  const item = CAP_ITEMS.find((c) => c.key === key) || {label: key};
+  if (!cur && (key === "write" || key === "auto")) {
+    const msg = key === "write"
+      ? "打开后，千里目就能往 B 站发评论了。确定打开？"
+      : "打开后会按间隔自动抓取并调用评级 API（花钱）。确定打开？";
+    if (!confirm(msg)) return;
+  }
+  const btn = document.querySelector(`#caps [data-cap="${key}"]`);
+  if (btn) btn.classList.add("busy");
+  const d = await hit("/api/config", {
+    method: "POST",
+    body: JSON.stringify({config: {[key]: {enabled: !cur}}}),
+  });
+  if (!d.ok) {
+    say( item.label + "切换失败：" + (d.error || "未知"), "err");
+    await loadCaps();
+    return;
+  }
+  say( `${item.label}已${cur ? "关闭" : "打开"}`, "ok");
+  await loadConfig();          // 设置弹窗里的勾选也要同步
+}
+
+/** 类型选「自动」的源，保存前抓一次认格式并写死——正式抓取就不必每轮多请求一次。
+ *  认不出来（网络不通/地址错）就原样留着，交给抓取时的兜底，**别让保存因为认不出而失败**。 */
+async function resolveAutoTypes(list) {
+  let touched = false;
+  for (const s of list) {
+    if (!s.url || (s.type || "").toLowerCase() !== "auto") continue;
+    const d = await hit("/api/source-detect", {method: "POST", body: JSON.stringify({url: s.url}), label: "识别源类型"});
+    if (d.ok && d.type) { s.type = d.type; touched = true; }
+  }
+  return touched ? list : null;
+}
+
+async function saveConfig() {
+  const patch = collectConfig();
+  if (!patch.sources.length) { say("至少保留一个数据源（要有地址或关键词）", "err"); return; }
+  // 自动跑从关到开要确认：它一开就按间隔真的抓取 + 评级，花钱、还可能刷满当天额度。
+  // 顶栏那个开关有这道确认，设置里也得有——**同一个危险动作不能因为换了入口就绕过**。
+  const wasAuto = !!((CFG || {}).auto || {}).enabled;
+  const nowAuto = !!(patch.auto || {}).enabled;
+  if (!wasAuto && nowAuto) {
+    if (!confirm("打开「自动跑」后，它会按间隔自己抓取 + 评级（花钱）。确定打开？")) return;
+  }
+  const fixed = await resolveAutoTypes(patch.sources);
+  if (fixed) patch.sources = fixed;
+  const d = await hit("/api/config", {method: "POST",
+                                      body: JSON.stringify({config: patch})});
+  if (!d.ok) { say("保存失败：" + d.error, "err"); return; }
+  renderConfig(d.config);
+  say("已保存（" + (d.changed || []).join("、") + "）", "ok");
+  loadCaps();      // 自动跑 / 写评论这些开关可能刚被改，顶栏颜色要跟着变
+  loadStats();
+}
+
+async function saveConfigRaw() {
+  let obj;
+  try { obj = JSON.parse($("cfg").value); }
+  catch (e) { say("JSON 格式错误：" + e.message, "err"); return; }
+  const d = await hit("/api/config", {method: "POST", body: JSON.stringify({config: obj})});
+  if (!d.ok) { say("保存失败：" + d.error, "err"); return; }
+  renderConfig(d.config);
+  say("已按 JSON 保存", "ok");
+  loadStats();
+}
+
+let LAST_STATS = null;
+
+async function loadStats() {
+  // 顺带拉一次各源的失败统计（2026-11-25 体检）：下拉里要显示「连续失败 N 次」。
+  // 放在这里是因为 loadStats 每次刷新都会跑，不用另加一个定时器。
+  hit("/api/sources", { nobusy: true })
+    .then((r) => {
+      if (r && r.ok && r.run_stats) {
+        LAST_RUN_STATS = r.run_stats;
+        if (typeof renderSrcArea === "function") renderSrcArea();
+      }
+    })
+    .catch(() => { /* 拉不到就不显示标记，不影响主流程 */ });
+
+  const d = await hit("/api/stats?days=7");
+  if (!d.ok) return;
+  LAST_STATS = d;
+  let n3 = 0, n2 = 0, n1 = 0, n0 = 0;
+  (d.by_source_tier || []).forEach((r) => {
+    if (r.tier === 3) n3 += r.n;
+    else if (r.tier === 2) n2 += r.n;
+    else if (r.tier === 1) n1 += r.n;
+    else n0 += r.n;        // ← tier 为空的（判档失败过）也要算进去
+  });
+  $("t3").textContent = n3;
+  $("t2").textContent = n2;
+  $("t1").textContent = n1;
+  // ⚠️ **tier 为空的必须计入总数**（2026-11-25 体检发现）：
+  // 原来只累加 3/2/1 三档，判档失败的记录（tier=NULL）被静默丢掉，
+  // 于是底部写「近 7 天 1724 条」而列表显示 1725 条 —— 差 1 条永远对不上。
+  // 现在单列出来，既让总数对得上，也让人看得见「有 N 条没判成功」。
+  const total = n3 + n2 + n1 + n0;
+  $("log").textContent = "队列 " + d.queue + " 条 · 近 7 天 " + total + " 条"
+    + (n0 ? "（其中 " + n0 + " 条未评成功）" : "");
+  loadItems();
+  fillAutoState();
+  fillNoteState();
+}
+
+/** 自动跑的运行状态：开没开、今天跑了几次、上次什么时候。
+ *  数据来自 /api/stats 的 auto 段（loadStats 顺手存进 LAST_STATS）。
+ */
+//: 自动跑的服务端状态（`/api/capabilities` 的 auto 段）。拉一次，渲染多次。
+let AUTO_SRV = null;
+
+async function fillAutoState() {
+  // ⚠️ 自动跑的状态在 /api/capabilities 里，不在 /api/stats —— stats 只给队列和分档统计。
+  try {
+    const d = await hit("/api/capabilities");
+    AUTO_SRV = (d && d.ok) ? ((d.capabilities || {}).auto) : null;
+  } catch (e) { AUTO_SRV = null; }
+  renderAutoState();
+}
+
+/** 把状态块画出来。**输入框优先**——见下面的原因。
+ *
+ *  2026-11-22 用户报「这个小界面还是没跟着变」：他勾了「启用」、把「每天最多」改成 26，
+ *  状态块还写着「已关闭 / 24 次」。原因是这里只读 `/api/capabilities`（**已保存**的值），
+ *  而输入框的改动要保存后才生效。同一个弹窗里「消耗」实时跟、「状态」不动，看着像坏了。
+ *
+ *  现在：能用输入框的值就用，并在和服务端不一致时标「（未保存）」——既不撒谎，
+ *  也不会让人以为改了没反应。
+ */
+function renderAutoState() {
+  const box = $("autostate");
+  if (!box) return;
+  const a = AUTO_SRV;
+  if (!a) {
+    box.innerHTML = '<span style="color:var(--dim2)">没拿到运行状态，点顶栏「刷新」再看</span>';
+    return;
+  }
+  const grab = (path) => document.querySelector('#cfgform [data-p="' + path + '"]');
+  const capIn = grab("auto.max_per_day");
+  const gapIn = grab("auto.interval_minutes");
+  const enIn = grab("auto.enabled");
+
+  const srvCap = Number(a.cap) || 0;
+  const srvGap = Number(a.interval_minutes) || 30;
+  const srvOn = !!a.enabled;
+  const cap = capIn ? (Number(capIn.value) || 0) : srvCap;
+  const gap = gapIn ? (Number(gapIn.value) || 0) : srvGap;
+  const on = enIn ? !!enIn.checked : srvOn;
+  const dirty = (cap !== srvCap) || (gap !== srvGap) || (on !== srvOn);
+
+  const used = Number(a.used) || 0;
+  const last = Number(a.last_ts) || 0;
+  const left = Math.max(0, cap - used);
+  let when = "还没跑过";
+  if (last) {
+    const mins = Math.round(Date.now() / 1000 - last);
+    when = mins < 90 ? Math.max(1, Math.round(mins / 60)) + " 分钟前"
+         : (mins < 60 * 60 * 36 ? Math.round(mins / 3600) + " 小时前"
+            : Math.round(mins / 86400) + " 天前");
+  }
+  box.innerHTML =
+    '<div class="row">' +
+      (on ? '<span style="color:var(--ok)">● 正在自动跑</span>'
+          : '<span style="color:var(--dim2)">○ 已关闭</span>') +
+      (dirty ? '<span style="color:var(--warn);font-size:11px">（有改动未保存）</span>' : "") +
+      '<span>今天 <b>' + used + '</b> / ' + cap + ' 次' +
+        (left > 0 ? '，还剩 <b>' + left + '</b> 次'
+                  : '，<span style="color:var(--warn)">额度用完，明天再跑</span>') + '</span>' +
+      '<span>每 <b>' + gap + '</b> 分钟一轮</span>' +
+      '<span>上次：' + esc(when) + '</span>' +
+    '</div>' +
+    '<div style="color:var(--dim2);font-size:11px">' +
+      (on ? '这一轮跑：抓取 → 评级 → 写笔记'
+          : '勾下面的「启用」或点顶栏那个按钮都能开，同一个开关') +
+    '</div>';
+}
+
+/** 设置里各能力组的状态条：能不能用、为什么不能用。
+ *  数据来自 /api/capabilities（loadCaps 存进 CAP_STATE）。
+ */
+function fillCapStates() {
+  [["judge", "评级"], ["chat", "对话"], ["asr", "转写"], ["write", "写评论"]]
+    .forEach(([key]) => {
+      const box = $("capstate-" + key);
+      if (!box) return;
+      const c = (CAP_STATE || {})[key];
+      if (!c) {
+        box.innerHTML = '<span style="color:var(--dim2)">还没拿到状态，点顶栏「刷新」再看</span>';
+        return;
+      }
+      const on = !!c.enabled;
+      const bad = on && !c.ok;
+      const dot = on
+        ? (bad ? '<span style="color:var(--bad)">● 已开启，但用不了</span>'
+               : '<span style="color:var(--ok)">● 可用</span>')
+        : '<span style="color:var(--dim2)">○ 未启用</span>';
+      const which = (c.api || c.model)
+        ? '<span style="color:var(--dim2)">' + esc(c.api || "") +
+          (c.model ? " / " + esc(c.model) : "") + "</span>"
+        : "";
+      box.innerHTML = '<div class="row">' + dot + which + "</div>" +
+        (c.reason ? '<div style="color:var(--dim2);font-size:11px">' +
+                    esc(c.reason) + "</div>" : "");
+    });
+}
+
+//: 视频方向多选当前值。它不走 data-p 那套（标签不是表单控件），单独管再拼进配置。
+let VIDEO_DIRS = [];
+
+/** 视频方向多选：方向池里的名字做成可点标签，选中才下；一个都不选 = 不限方向。
+ *
+ *  ⚠️ **方向池是会变的**（加新方向、删旧方向），所以这里不能只列池里的：
+ *  ① 用户选过、但池里已经没有的（被删了，或当初手填的）**必须照样显示**，
+ *     否则它静默留在 VIDEO_DIRS 里、保存时还写回配置，界面上却看不见——最坏的一种状态。
+ *     这类标签标成「·手动」并用暗色。
+ *  ② 支持手填：池里还没有的方向，直接打字加进来。
+ */
+function renderVideoDirs() {
+  const box = $("vdirs");
+  if (!box) return;
+  const hint = $("vdirhint");
+  const pool = ((CFG || {}).fetch || {}).direction_pool || [];
+  const inPool = pool.map((d) => d.name).filter(Boolean);
+  const extra = VIDEO_DIRS.filter((n) => !inPool.includes(n));
+  const all = inPool.concat(extra);
+  if (!all.length) {
+    box.innerHTML = '<span style="color:var(--dim2);font-size:11px">' +
+      '方向池还是空的——去 ② 抓取方向里加，或者直接在下面手填一个</span>';
+    if (hint) hint.textContent = "";
+    return;
+  }
+  box.innerHTML = all.map((n) => {
+    const on = VIDEO_DIRS.includes(n);
+    const gone = !inPool.includes(n);
+    return `<span class="dchip${on ? " w" : ""}" data-vdir="${esc(n)}" ` +
+      `title="${gone ? "不在方向池里（已删除过，或当时手填的）" : "点一下切换"}；一个都不选 = 不限方向" ` +
+      `style="cursor:pointer${gone ? ";opacity:.7" : ""}">` +
+      `${esc(n)}${gone ? " ·手动" : ""}</span>`;
+  }).join("");
+  // 把这栏的规则写在下面，别只塞在 title 里——用户得 hover 才知道「点亮是什么意思」。
+  if (hint) {
+    const n = VIDEO_DIRS.length;
+    if (n === 0) {
+      hint.textContent = "一个都不点亮 = 不限方向（哪个方向都下）";
+    } else if (n >= all.length) {
+      hint.textContent = "全部点亮 = 和不限一样（哪个方向都下）";
+    } else {
+      hint.textContent = "只下点亮的这 " + n + " 个方向；点灭全部 = 不限";
+    }
+  }
+  box.querySelectorAll("[data-vdir]").forEach((el) => {
+    el.onclick = () => {
+      const n = el.dataset.vdir;
+      VIDEO_DIRS = VIDEO_DIRS.includes(n)
+        ? VIDEO_DIRS.filter((x) => x !== n)
+        : VIDEO_DIRS.concat(n);
+      renderVideoDirs();
+    };
+  });
+}
+
+/** 手填一个方向（池里没有的也能加——方向池本来就会变）。 */
+function addVideoDir() {
+  const inp = $("vdirin");
+  if (!inp) return;
+  const v = (inp.value || "").trim();
+  if (!v) return;
+  if (!VIDEO_DIRS.includes(v)) VIDEO_DIRS = VIDEO_DIRS.concat(v);
+  inp.value = "";
+  renderVideoDirs();
+}
+
+/** 给某个配置块渲染模型下拉。`cur` 为空 = 跟随总体模型（顶层 llm）。
+ *
+ *  `#judgemodel` / `#chatmodel` 共用这一份——两边的规则完全一样，
+ *  只有「跟随谁」的措辞可能不同。**不要各写一份**，否则 isLegacy 的判断迟早会漂。
+ */
+function renderModelSelect(selId, cur, curApi) {
+  const sel = $(selId);
+  if (!sel) return;
+  const llm = (CFG || {}).llm || {};
+  // 后端 llm_for 把 "deepseek-chat" / "deepseek" 当「没配」处理（早年 save 会把 DEFAULTS
+  // 一起写进用户文件，那是默认值落盘、不是用户选的）。这里必须跟它保持一致，
+  // 否则下拉显示成具体模型，实际却还跟着总体模型走——显示和实际不一致。
+  const isLegacy = (!curApi || curApi === "deepseek") &&
+                   (!cur || cur === "deepseek-chat");
+  const eff = isLegacy ? "" : (cur || "");
+  const follow = "跟随总体模型";
+  // 「总体模型现在是哪个」**不写进选项文字**——写进去会让人以为选的就是那个具体模型
+  // （用户 2026-11-22：「那这个就不能写具体模型名」）。改在下面单独一行小字显示。
+  let html = `<option value=""${eff ? "" : " selected"}>${esc(follow)}</option>`;
+  MODEL_GROUPS.forEach((g) => {
+    html += `<optgroup label="${esc(g.label || "")}">`;
+    (g.models || []).forEach((m) => {
+      html += `<option value="${esc(m.id)}" data-api="${esc(g.api || "")}"` +
+        `${m.id === eff ? " selected" : ""}>${esc(m.name || m.id)}</option>`;
+    });
+    html += "</optgroup>";
+  });
+  // 当前选的模型不在可用清单里（key 被删了 / 模型下线）也要能看见，不然显示成空白
+  const ids = MODEL_GROUPS.flatMap((g) => (g.models || []).map((m) => m.id));
+  if (eff && !ids.includes(eff)) {
+    html += `<optgroup label="当前（不可用）">` +
+      `<option value="${esc(eff)}" data-api="${esc(curApi || "")}" selected>` +
+      `${esc(modelLabel(eff))}（不可用）</option></optgroup>`;
+  }
+  sel.innerHTML = html;
+}
+
+function renderJudgeModel(cfg) {
+  const j = (cfg || {}).judge || {};
+  renderModelSelect("judgemodel", j.model, j.api);
+}
+
+function renderChatModelSel(cfg) {
+  const c = (cfg || {}).chat || {};
+  renderModelSelect("chatmodel", c.model, c.api);
+}
+
+/** 笔记「最近写入」：写过多少篇、最后一次什么时候。数据来自 /api/stats 的 notes 段。 */
+function fillNoteState() {
+  const el = $("notestate");
+  if (!el) return;
+  const nz = (LAST_STATS || {}).notes;
+  if (!nz) { el.textContent = "还没拿到统计"; return; }
+  const n = Number(nz.count) || 0;
+  const last = Number(nz.last_ts) || 0;
+  let when = "还没写过";
+  if (last) {
+    const mins = Math.round(Date.now() / 1000 - last);
+    when = mins < 90 ? Math.max(1, Math.round(mins / 60)) + " 分钟前"
+         : (mins < 86400 * 1.5 ? Math.round(mins / 3600) + " 小时前"
+            : Math.round(mins / 86400) + " 天前");
+  }
+  el.textContent = "已写 " + n + " 篇 · 最后一次 " + when;
+  el.title = "只统计确实落了盘的（note_path 非空）；改版前的老记录没记路径，不算在内";
+}
+
+/** 自动跑的消耗：**优先用最近几轮的真实 token 用量**，没有实测才退回配置估算。
+ *
+ *  两条数据来源要分得清清楚楚——
+ *  - 有实测（`/api/stats` 的 `usage` 段）：每轮平均 token 是 API 返回的真值
+ *  - 没实测：按「每条输入 600 token + 每条输出 max_tokens」估
+ *
+ *  **钱永远按官方价估**，并标明，因为价格会变。
+ */
+function fillAutoCost() {
+  const el = $("autocost");
+  if (!el) return;
+  const q = (path, dflt) => {
+    const n = document.querySelector('#cfgform [data-p="' + path + '"]');
+    const v = n ? Number(n.value) : NaN;
+    return isNaN(v) ? dflt : v;
+  };
+  const perRun = Math.max(1, q("limits.max_items_per_run", 30));
+  const cap = Math.max(0, q("auto.max_per_day", 24));
+  const gap = Math.max(5, q("auto.interval_minutes", 30));
+  const outTokCfg = Math.max(1, q("judge.max_tokens", 200));
+  // ⚠️ **间隔也约束实际消耗**：一天只有 1440 分钟，间隔 90 分钟就只能跑 16 轮，
+  // 哪怕「每天最多」写 24。真正的轮数是两者取小——原来只按 cap 算，间隔调大就少算了。
+  // **时间窗会压缩一天能跑的轮数**（2026-11-23）：
+  // 原来一律按 1440 分钟算，设了 08:00-23:00 就多报 60%。
+  // ⚠️ 时间窗这两层都踩过（2026-11-23）：
+  // ① **不能读 `CFG`** —— `saveField` 在本函数**之后**才写回，CFG 里还是旧值；
+  // ② **也不能用 `q()`** —— 它内部是 `Number(n.value)`，`"19:00-9:00"` → NaN → 返回默认空，
+  //    时间窗整段被当成「没配」。
+  // 所以：字符串配置直接查 DOM。
+  const _winEl = document.querySelector('#cfgform [data-p="auto.window"]');
+  const winRaw = String((_winEl ? _winEl.value : "") || "").trim();
+  let winMin = 1440, winOk = true;
+  if (winRaw) {
+    const m = winRaw.match(/^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$/);
+    if (m) {
+      const s1 = (+m[1]) * 60 + (+m[2]), e1 = (+m[3]) * 60 + (+m[4]);
+      winMin = (s1 === e1) ? 1440 : (s1 < e1 ? e1 - s1 : 1440 - s1 + e1);
+    } else {
+      winOk = false;   // 格式写错：后端口径是「不限」，这里也按 1440 算
+    }
+  }
+  const byGap = Math.floor(winMin / gap);
+  const effRounds = Math.min(cap, byGap);
+
+  //: DeepSeek 官方价（元 / 百万 token）。**会变**，只用来给个量级。
+  const P = { "deepseek-chat": { i: 0.5, o: 2 }, "deepseek-reasoner": { i: 1, o: 16 } };
+  const model = ((CFG || {}).llm || {}).model || "deepseek-chat";
+  const pr = P[model] || P["deepseek-chat"];
+
+  const u = (LAST_STATS || {}).usage;
+  let perIn, perOut, src, note, perRunItems;
+  if (u && u.rounds) {
+    // 实测给的是「每轮 avg_items 条用了多少 token」——那是**比例**，不是固定值。
+    // 配置里改成 14 条之后，token 要按 14/avg_items 放大，
+    // 否则用户改完「每轮最多评」，消耗那行纹丝不动（2026-11-22 用户发现）。
+    const histItems = Math.max(1, Number(u.avg_items) || perRun);
+    const k = perRun / histItems;
+    perIn = Math.round((u.avg_prompt || 0) * k);
+    perOut = Math.round((u.avg_completion || 0) * k);
+    perRunItems = perRun;          // ← 显示**当前配置**，不是历史值
+    src = "最近 " + u.rounds + " 轮实测";
+    note = histItems === perRun
+      ? "（实测均值，模型 " + esc(u.last_model || model) + "）"
+      : "（历史实测每轮 " + histItems + " 条，现按 " + perRun + " 条换算；模型 "
+        + esc(u.last_model || model) + "）";
+  } else {
+    perIn = perRun * 600;
+    perOut = perRun * outTokCfg;
+    perRunItems = perRun;
+    src = "按配置估算";
+    note = "（还没有实测数据，跑一轮之后就会换成真值）";
+  }
+  const dayItems = Math.round(effRounds * perRunItems);
+  const dayIn = perIn * effRounds;
+  const dayOut = perOut * effRounds;
+  const perRunY = (perIn * pr.i + perOut * pr.o) / 1e6;
+  const dayY = (dayIn * pr.i + dayOut * pr.o) / 1e6;
+  const fmt = (x) => (x >= 1 ? x.toFixed(2) : x.toFixed(3));
+  // 下载 / 转写：**不花钱，但占盘 / 花时间**。单独说，别混进「钱」里让人以为要付费。
+  // 这两个开关在别的分组里（download_video 在「下载原文件」、asr.enabled 在「转写」）。
+  const checked = (path) => {
+    const n = document.querySelector('#cfgform [data-p="' + path + '"]');
+    return !!(n && n.checked);
+  };
+  const extras = [];
+  // 下载：门槛是「评分」+「方向」，两个都写上——只写条数会让人以为什么都下
+  if (checked("output.download_video")) {
+    const vTier = q("output.video_min_tier", 0);
+    const dlTier = vTier > 0 ? vTier : q("judge.min_tier", 2);
+    const vDirs = (CFG.output || {}).video_dirs || [];
+    extras.push("下载：每轮最多 " + perRunItems + " 个文件，单个 ≤ " +
+      Math.max(1, q("limits.max_download_mb", 200)) + " MB；只下 " + dlTier + " 分以上" +
+      (vDirs.length ? "、且方向命中（" + vDirs.length + " 个方向）" : "") + "（超了/不够格的跳过）");
+  }
+  // 转写：门槛是「评分」，也要写——不然以为抓到的都会转
+  if (checked("asr.enabled")) {
+    const aTier = q("asr.min_tier", 3);
+    extras.push("转写：每轮最多 " + Math.max(0, q("asr.max_per_run", 3)) + " 条，只转 " +
+      (aTier > 0 ? aTier + " 分以上" : "全部") + "，每条只转前 " +
+      Math.max(0, q("asr.max_seconds", 900)) + " 秒");
+  }
+  const extraLine = extras.length
+    ? '<span style="flex-basis:100%;color:var(--dim2);font-size:11px">' +
+      "另外（不花钱，占盘 / 花时间）：" + extras.join("；") + "</span>"
+    : "";
+  el.innerHTML =
+    "<span title=\"「每轮 N 条」是「设置 → 上限 → 一轮最多评」，和这里的「每天最多轮数」不是一回事\">" +
+    src + "：每轮 <b>" + perRunItems + "</b> 条 · 约 <b>" + (perIn / 1000).toFixed(1) + "k</b> 输入 + <b>" +
+    (perOut / 1000).toFixed(1) + "k</b> 输出</span>" +
+    "<span>每天最多 <b>" + effRounds + "</b> 轮 = <b>" + dayItems + "</b> 条" +
+    "（间隔 " + gap + " 分钟" +
+    (winRaw ? (winOk ? "、只在 <b>" + esc(winRaw) + "</b>（可用 " + (winMin / 60).toFixed(1) + " 小时）"
+                    : "、时段写错按不限处理") : "") +
+    " → 一天跑得下 <b>" + byGap + "</b> 轮" +
+    (byGap < cap ? "，时间不够，被间隔卡住" : "，时间够，是被「每天最多」的上限 " + cap + " 轮卡住") + "）</span>" +
+    "<span>约 <b>¥" + fmt(perRunY) + "</b> / 轮，<b>¥" + fmt(dayY) + "</b> / 天" +
+    "（按 " + esc(model) + " 官方价估）" + note + "</span>" + extraLine;
+}
+
+/** 最近抓到的内容：评过的（带评分）+ 未评的，点一行看详情。
+ *  筛选和排序全在前端做——数据就几十条，没必要每改一次条件就打一次接口。
+ */
+let ALL_ITEMS = [];
+let CUR_ITEMS = [];
+// 全库未读/收藏计数（2026-11-23）。跟着 /api/items 一起回来，不参与筛选。
+let MARK_COUNTS = { unread: 0, starred: 0 };
+const FILT = { tier: "all", src: "all", days: 0, sort: "ts-desc" };
+
+const SORT_FN = {
+  "ts-desc": (a, b) => (b.ts || 0) - (a.ts || 0),
+  "ts-asc": (a, b) => (a.ts || 0) - (b.ts || 0),
+  "tier-desc": (a, b) => (b.tier || 0) - (a.tier || 0) || (b.ts || 0) - (a.ts || 0),
+  "tier-asc": (a, b) => (a.tier || 0) - (b.tier || 0) || (b.ts || 0) - (a.ts || 0),
+  "src": (a, b) => String(a.source || "").localeCompare(String(b.source || ""), "zh") ||
+    (b.ts || 0) - (a.ts || 0),
+};
+
+async function loadItems() {
+  const box = $("items");
+  if (!box) return;
+  // 上限 300 而不是 60：上面三张卡片（深度/值得看/速览）是**近 7 天全库**统计，
+  // 列表只取 60 条的话，排在后面的条目看得见数字、看不见内容
+  // （2026-11-22 用户：深度 12 条，列表只显示 2 条）。几百条的渲染量可以接受。
+  const d = await hit("/api/items?limit=300&days=7");  // days=7：和上面三张卡片（/api/stats?days=7）同口径，否则「深度 12 条、列表只显示 2 条」
+  if (!d.ok) {
+    box.innerHTML = '<div style="color:var(--bad);font-size:12px">读内容失败</div>';
+    return;
+  }
+  ALL_ITEMS = d.items || [];
+  // 全库未读/收藏（2026-11-23）：跟着列表一起回来，不用另发请求。
+  // **不参与筛选**——它回答的是「我一共还有多少没看」。
+  if (d.counts) MARK_COUNTS = d.counts;
+  fillSrcOptions();
+  renderItems();
+}
+
+function fillSrcOptions() {
+  const sel = $("fsrc");
+  if (!sel) return;
+  const seen = new Set();
+  ALL_ITEMS.forEach((it) => seen.add(it.source || "(未标来源)"));
+  // 之前选中的来源如果这批数据里没了，回落到「全部」，免得停在一个永远空的选择上
+  if (FILT.src !== "all" && !seen.has(FILT.src)) FILT.src = "all";
+  sel.innerHTML = '<option value="all">全部来源</option>' +
+    Array.from(seen).sort((a, b) => a.localeCompare(b, "zh"))
+      .map((s) => `<option value="${esc(s)}"${s === FILT.src ? " selected" : ""}>${esc(s)}</option>`)
+      .join("");
+}
+
+function renderItems() {
+  const box = $("items");
+  if (!box) return;
+  let arr = ALL_ITEMS.slice();
+
+  if (FILT.tier !== "all") {
+    // 2026-11-23 加了两个「不是档位」的筛选项：
+    //   unread = 只看没读过的（默认视角：一进来就知道哪些还没看）
+    //   star   = 只看收藏的
+    // 它们和档位是**互斥**的（点一个就清掉另一个），所以共用 FILT.tier 这一个槽位。
+    if (FILT.tier === "unread") {
+      arr = arr.filter((it) => !it.read);
+    } else if (FILT.tier === "star") {
+      arr = arr.filter((it) => !!it.star);
+    } else {
+      arr = arr.filter((it) => (FILT.tier === "0" ? !it.tier : String(it.tier) === FILT.tier));
+    }
+  }
+  if (FILT.src !== "all") arr = arr.filter((it) => (it.source || "(未标来源)") === FILT.src);
+  if (FILT.days > 0) {
+    const cut = Date.now() / 1000 - FILT.days * 86400;
+    arr = arr.filter((it) => (it.ts || 0) >= cut);
+  }
+  arr.sort(SORT_FN[FILT.sort] || SORT_FN["ts-desc"]);
+
+  CUR_ITEMS = arr;
+  syncFiltUI();
+
+  if (!arr.length) {
+    box.innerHTML = '<div style="color:var(--dim2);font-size:12px">' +
+      (ALL_ITEMS.length ? "当前筛选下没有内容" : "还没抓到内容，点「抓取」跑一次") + "</div>";
+    return;
+  }
+  box.innerHTML = arr.map((it, i) => {
+    const t = it.tier ? String(it.tier) : "—";
+    const cls = it.tier === 3 ? "t3" : it.tier === 2 ? "t2" : it.tier === 1 ? "t1" : "tq";
+    // 那个「—」表示「还没评级」，不是「0 分」——不写清楚会让人以为是空数据
+    const ttip = it.tier ? (it.tier + " 分") : "还没评级";
+    // 外文标题下面挂一行中文译名（2026-11-23）。
+    // 译名是判档时顺带拿到的，**空 = 不需要译**（本来就是中文，或模型判断这是导航页/用户页）。
+    const zh = String(it.title_zh || "").trim();
+    const titleHtml = zh
+      ? `<span class="ititle"><span class="it-zh">${esc(zh)}</span>` +
+        `<span class="it-orig">${esc(it.title || it.key)}</span></span>`
+      : `<span class="ititle">${esc(it.title || it.key)}</span>`;
+    return `<div class="itemrow${it.read ? " is-read" : ""}" data-i="${i}" data-k="${esc(it.key || "")}" title="${esc(it.title || "")}">` +
+      // 未读小圆点（2026-11-23）：账本上千条，翻的时候得看得出哪条没看。
+      // 收藏的用星号盖掉圆点——两个标记挤一格，别让行变高。
+      `<span class="rdot" title="${it.star ? "已收藏" : (it.read ? "已读" : "未读")}">${it.star ? "★" : (it.read ? "" : "•")}</span>` +
+      `<span class="tier-dot ${cls}" title="${esc(ttip)}">${t}</span>` +
+      titleHtml +
+      `<span class="isrc">${esc(it.source || "")}</span></div>`;
+  }).join("");
+  box.querySelectorAll("[data-i]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const it = CUR_ITEMS[Number(el.dataset.i)];
+      // 点开就算看过 —— 不要求用户再点一次「标记已读」。
+      // 先把本地状态改了再发请求，界面立刻有反应；失败也不拦着看详情。
+      if (it && !it.read) {
+        it.read = 1;
+        el.classList.add("is-read");
+        const d = el.querySelector(".rdot");
+        if (d && !it.star) d.textContent = "";
+        hit("/api/item/mark", {method: "POST",
+          body: JSON.stringify({key: it.key, read: true})}).catch(() => {});
+      }
+      showItem(it);
+    });
+  });
+}
+
+/** 评分分段按钮和三个评分卡片都要反映当前筛选状态。 */
+function syncFiltUI() {
+  document.querySelectorAll("#ftier [data-tier]").forEach((b) => {
+    b.classList.toggle("on", b.dataset.tier === FILT.tier);
+  });
+  document.querySelectorAll(".tier[data-tier]").forEach((c) => {
+    c.classList.toggle("on", c.dataset.tier === FILT.tier);
+  });
+  const n = $("fcount");
+  if (n) {
+    const on = FILT.tier !== "all" || FILT.src !== "all" || FILT.days > 0;
+    let txt = on ? CUR_ITEMS.length + " / " + ALL_ITEMS.length + " 条"
+                 : ALL_ITEMS.length + " 条";
+    // 后面补一句「未读 N · 收藏 M」（2026-11-23）。
+    // 这两个是**全库**的数（不受筛选影响）——用户关心的是"我一共还欠多少"。
+    // 未读为 0 时不显示那段，免得满屏都是 0。
+    if (MARK_COUNTS.unread > 0 || MARK_COUNTS.starred > 0) {
+      const bits = [];
+      if (MARK_COUNTS.unread > 0) bits.push("未读 " + MARK_COUNTS.unread);
+      if (MARK_COUNTS.starred > 0) bits.push("★ " + MARK_COUNTS.starred);
+      txt += " · " + bits.join(" · ");
+    }
+    n.textContent = txt;
+  }
+}
+
+function setTier(t) {
+  FILT.tier = FILT.tier === t ? "all" : t;   // 再点一次同一档 = 取消
+  renderItems();
+}
+
+$("ftier").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tier]");
+  if (b) setTier(b.dataset.tier);
+});
+document.querySelectorAll(".tier[data-tier]").forEach((c) => {
+  c.addEventListener("click", () => setTier(c.dataset.tier));
+});
+$("fsrc").addEventListener("change", (e) => { FILT.src = e.target.value; renderItems(); });
+$("fdays").addEventListener("change", (e) => { FILT.days = Number(e.target.value) || 0; renderItems(); });
+$("fsort").addEventListener("change", (e) => { FILT.sort = e.target.value; renderItems(); });
+
+//: **模型类型**（用哪一家 / 哪一类），和「强度」（模型大小）是两个维度——
+//: 前者决定走本机还是云端、走哪个服务；后者只在本机 faster-whisper 下有意义。
+const ASR_MODELS = [
+  { engine: "local", id: "", name: "本机 faster-whisper", desc: "免费，占 GPU/CPU", group: "本机" },
+  { engine: "api", id: "FunAudioLLM/SenseVoiceSmall", name: "SenseVoiceSmall", desc: "硅基流动，免费", group: "云端 API" },
+  { engine: "api", id: "whisper-1", name: "whisper-1", desc: "OpenAI 官方", group: "云端 API" },
+  { engine: "api", id: "", name: "跟接口默认", desc: "用接口返回的默认模型", group: "云端 API" },
+];
+
+//: 模型**大小**（本机 faster-whisper 才有）。空 = 跟档位自动。
+const ASR_SIZES = [
+  ["", "跟档位自动（auto→medium，cpu→small）"],
+  ["tiny", "tiny（最快，最不准）"],
+  ["base", "base"],
+  ["small", "small（快，够用）"],
+  ["medium", "medium（准，慢）"],
+  ["large-v3", "large-v3（最准，最吃显存）"],
+];
+
+let ASR_MODEL_CUR = "";     // 当前模型名
+let ASR_ENGINE_CUR = "local";  // 当前引擎（由选中的那一项决定）
+
+function asrModelLabel(id, engine) {
+  if (engine === "api") {
+    const hit = ASR_MODELS.find((x) => x.engine === "api" && x.id === id);
+    return hit ? hit.name : (id || "跟接口默认");
+  }
+  return "本机 faster-whisper";     // 本机只有一种「类型」，大小在「强度」里选
+}
+
+/** 画转写的**模型类型**面板（本机 / 云端各一家）。大小在另一个下拉里。 */
+function renderAsrModelList(q) {
+  const box = $("asrmodellist");
+  const btn = $("asrmodelbtn");
+  if (!box) return;
+  if (btn) btn.innerHTML = esc(asrModelLabel(ASR_MODEL_CUR, ASR_ENGINE_CUR)) + ' <span class="caret">▾</span>';
+  const kw = String(q || "").trim().toLowerCase();
+  const rows = ASR_MODELS.filter((m) =>
+    !kw || m.name.toLowerCase().includes(kw) || (m.desc || "").toLowerCase().includes(kw));
+  const preset = ASR_MODELS.map((m) => m.engine + "|" + m.id);
+  // **「手动填」放最上面**：用户要「新增 API」一眼可见，不该滚到列表底才看到
+  let html = `<div class="mrow" data-asradd="1" style="border-bottom:1px solid var(--line);margin-bottom:6px;padding-bottom:8px">` +
+    `<span class="tick">＋</span><span class="name">手动填模型名…</span>` +
+    `<span class="desc">如 whisper-1 / distil-medium.en</span></div>`;
+  // 手填的云端模型（不在预设里）→ 单独一条
+  if (ASR_ENGINE_CUR === "api" && ASR_MODEL_CUR &&
+      !preset.includes("api|" + ASR_MODEL_CUR)) {
+    html += `<div class="mgroup-title">手填的</div>` +
+      `<div class="mrow cur" data-asr="${esc(ASR_MODEL_CUR)}" data-asrengine="api">` +
+      `<span class="tick">✓</span><span class="name">${esc(ASR_MODEL_CUR)}</span>` +
+      `<span class="desc">手填</span></div>`;
+  }
+  let lastGroup = null;
+  rows.forEach((m) => {
+    if (m.group !== lastGroup) {
+      html += `<div class="mgroup-title">${esc(m.group)}</div>`;
+      lastGroup = m.group;
+    }
+    // 本机项只有一个（id 为空）：看引擎就够了，不要拿大小去比
+    const on = m.engine === ASR_ENGINE_CUR &&
+               (m.engine === "local" ? true : m.id === ASR_MODEL_CUR);
+    html += `<div class="mrow${on ? " cur" : ""}" data-asr="${esc(m.id)}" ` +
+      `data-asrengine="${esc(m.engine)}">` +
+      `<span class="tick">${on ? "✓" : ""}</span>` +
+      `<span class="name">${esc(m.name)}</span>` +
+      `<span class="desc">${esc(m.desc || "")}</span></div>`;
+  });
+  box.innerHTML = html;
+}
+
+/** 选一项 = 同时定「引擎」和「模型」，并切对应参数区。 */
+function pickAsrModel(id, engine) {
+  ASR_ENGINE_CUR = (engine || "local");
+  const eng = (engine || "local");
+  const isApi = eng === "api";
+  ASR_ENGINE_CUR = eng;
+  // **选「本机」时不动 ASR_MODEL_CUR**——本机这边 ASR_MODEL_CUR 代表「强度」（模型大小），
+  // 由独立的 #asrsize 下拉管；选类型不该把大小清空。
+  if (isApi) ASR_MODEL_CUR = id || "";
+  renderAsrModelList("");
+  const p = $("asrmodelpanel");
+  if (p) p.hidden = true;
+  const lo = $("asr-local"), ap = $("asr-api");
+  if (lo) lo.style.display = isApi ? "none" : "";
+  if (ap) ap.style.display = isApi ? "" : "none";
+  saveField("asr.engine", { type: "text", value: ASR_ENGINE_CUR });
+  if (isApi) saveField("asr.api.model", { type: "text", value: ASR_MODEL_CUR });
+  // 本机不写 asr.model：那是「强度」，没变就别动它
+}
+
+/** 手动新增一个转写模型：**模型名 + 接口地址 + key 一起填**。
+ *
+ *  只填模型名是不够的——换一家服务（OpenAI / 硅基流动 / 自建网关）时，
+ *  base_url 和 key 都要跟着换。挤在一个 prompt 里只能问一个值，所以做成表单。
+ */
+function addAsrModel() {
+  const m = $("asradd-model"), b = $("asradd-base"), k = $("asradd-key");
+  if (!m) return;
+  m.value = ASR_MODEL_CUR || "";
+  b.value = ((CFG.asr || {}).api || {}).base_url || "https://api.siliconflow.cn/v1";
+  k.value = "";
+  $("modal-asradd").hidden = false;
+  setTimeout(() => m.focus(), 0);
+}
+
+/** 表单「加上」：一次写 engine / model / base_url / key（key 空则不改）。 */
+async function confirmAsrAdd() {
+  const m = $("asradd-model"), b = $("asradd-base"), k = $("asradd-key");
+  const model = (m.value || "").trim();
+  if (!model) { say( "模型名不能空", "err"); return; }
+  $("modal-asradd").hidden = true;
+  await saveField("asr.engine", {type: "text", value: "api"});
+  await saveField("asr.api.base_url", {type: "text", value: (b.value || "").trim()});
+  await saveField("asr.api.model", {type: "text", value: model});
+  const key = (k.value || "").trim();
+  if (key) await saveField("asr.api.key", {type: "text", value: key});
+  ASR_ENGINE_CUR = "api";
+  ASR_MODEL_CUR = model;
+  renderAsrModelList("");
+  const lo = $("asr-local"), ap = $("asr-api");
+  if (lo) lo.style.display = "none";
+  if (ap) ap.style.display = "";
+  say( "已加上云端模型：" + model, "ok");
+  loadCaps();
+}
+
+
+//: 判档的「强度」= **`reasoning_effort`**（和 DSH 的「推理等级」同一个参数，
+//: 2026-11-22 实测 `api.deepseek.com` 直接认它）。
+//: 顺带把 max_tokens 调大——**思考过程也占 token**，给少了答案会被截断。
+const JUDGE_STRENGTH = {
+  cheap: { reasoning_effort: "off", max_tokens: 200 },
+  normal: { reasoning_effort: "low", max_tokens: 400 },
+  full: { reasoning_effort: "high", max_tokens: 800 },
+};
+
+/** 当前配置落在哪一档；空 = default（不传，服务端自己定），其余未知值算 custom。 */
+function judgeStrengthOf(j) {
+  const eff = String(j.reasoning_effort || "").trim().toLowerCase();
+  if (!eff) return "default";
+  for (const k of Object.keys(JUDGE_STRENGTH)) {
+    if (JUDGE_STRENGTH[k].reasoning_effort === eff) return k;
+  }
+  return "custom";
+}
+
+async function applyJudgeStrength(k) {
+  if (k === "default") {
+    // 清空 = 不传 reasoning_effort，回到服务端默认
+    await saveField("judge.reasoning_effort", {type: "text", value: ""});
+    await saveField("judge.max_tokens", {type: "number", value: 200});
+    fillAutoCost();
+    return;
+  }
+  const v = JUDGE_STRENGTH[k];
+  if (!v) return;
+  await saveField("judge.reasoning_effort", {type: "text", value: v.reasoning_effort});
+  await saveField("judge.max_tokens", {type: "number", value: v.max_tokens});
+  fillAutoCost();     // 消耗估算读 max_tokens，要跟着变
+}
+
+/** 把转写模型面板摆到按钮旁边（fixed 定位，不受弹窗 overflow 裁剪）。
+ *
+ *  **只向下延伸**：从按钮底边往下铺。纵向空间不够时**降低高度、让面板内部滚**，
+ *  不再往上翻——往上翻会盖住上面的参数行，用户明确要求「朝下延伸」。
+ *  横向：优先按钮右侧，右边放不下才放左侧。
+ *  面板一滚动就关掉——fixed 元素不跟滚动走，留着会飘在原地。
+ */
+function placeAsrPanel() {
+  const p = $("asrmodelpanel"), b = $("asrmodelbtn");
+  if (!p || !b) return;
+  const r = b.getBoundingClientRect();
+  const W = 340, GAP = 8;
+  // 横向：**和按钮左对齐**（用户要的是「下拉选项就在下拉框下面」）
+  // 只在右边真放不下时才往左挪
+  let left = r.left;
+  if (left + W > window.innerWidth - GAP) left = Math.max(GAP, window.innerWidth - GAP - W);
+  const top = r.bottom + GAP;
+  const room = window.innerHeight - top - GAP;
+  p.style.maxHeight = Math.max(120, Math.min(340, room)) + "px";
+  p.style.left = Math.round(left) + "px";
+  p.style.top = Math.round(top) + "px";
+}
+
+// fixed 面板不跟滚动，滚了就收起来。
+// ⚠️ 必须排除「面板自己内部的滚动」——捕获阶段会把它也算成页面滚动，
+// 结果面板里的列表一滚就被自己关掉，表现为「下拉框滚不了」。
+window.addEventListener("scroll", (e) => {
+  const p = $("asrmodelpanel");
+  if (!p || p.hidden) return;
+  if (e.target && e.target.nodeType === 1 && p.contains(e.target)) return;  // 面板内部滚，不管
+  p.hidden = true;
+}, true);
+
+function setByPath(obj, path, val) {
+  const ks = path.split(".");
+  let cur = obj;
+  for (let i = 0; i < ks.length - 1; i++) {
+    if (!cur[ks[i]] || typeof cur[ks[i]] !== "object") cur[ks[i]] = {};
+    cur = cur[ks[i]];
+  }
+  cur[ks[ks.length - 1]] = val;
+}
+
+/** 单字段自动保存：改完立刻写盘，不用回来点「保存」。
+ *
+ *  **用 `change` 不用 `input`**：`change` 在「失焦 / 回车 / 选完」才触发。
+ *  用 `input` 的话，数字框里敲 "30" 会先存一个 "3" 再存 "30"，
+ *  还会每敲一个字符发一次请求——既慢又可能存下中间态。
+ *
+ *  失败一定弹出来（配置没写进去，用户必须知道）；成功不弹——不然改十项弹十条。
+ */
+// ===== 配置变更通知：写的地方只管写，读的地方自己订阅 =====
+//
+// 为什么要有这个：2026-11-22 一天补了四次「改了 X 但 Y 没刷新」——
+// 下载开关 → ④ 卡片不更新、笔记模式 → ④ 不更新、存 key → 模型清单不更新、
+// 删方向 → ② 卡片还显示着它。每加一个显示点就要记得去补一处刷新调用，**必然漏**。
+//
+// 用法：
+//   watchConfig("output.download_video", (path, val) => { ... })
+//   watchConfig(/^output\.note_mode/, () => fillNoteState())
+//   watchConfig("fetch.direction_pool", () => { renderPool(); renderDirections(); })
+//
+// matcher 三种：**字符串（精确或前缀）**、正则、函数。
+// 字符串 `a.b` 会同时匹配 `a.b` 和 `a.b.c`（前缀），省得为每个子键写一条。
+const CFG_WATCHERS = [];
+
+function watchConfig(matcher, fn) {
+  CFG_WATCHERS.push({match: matcher, fn: fn});
+}
+
+function notifyConfigChange(path, val) {
+  CFG_WATCHERS.forEach((w) => {
+    let hit = false;
+    try {
+      if (typeof w.match === "string") {
+        hit = (path === w.match) || (path.indexOf(w.match + ".") === 0);
+      } else if (w.match instanceof RegExp) {
+        hit = w.match.test(path);
+      } else if (typeof w.match === "function") {
+        hit = !!w.match(path);
+      }
+    } catch (e) { hit = false; }
+    if (!hit) return;
+    // 一个订阅挂了别拖垮其他订阅，更不能影响「已经存成功」这个事实
+    try { w.fn(path, val); } catch (e) { /* 静默 */ }
+  });
+}
+
+// ---- 订阅表 ----
+// ① 下载总开关：④ 卡片上那个小下拉和它是同一个值
+watchConfig("output.download_video", (path, val) => {
+  const el = $("fdlvideo");
+  if (el) el.value = val ? "1" : "0";
+});
+// ② 笔记详略 / 下载门槛：④ 卡片上的笔记状态依赖它们
+watchConfig(/^output\.note_mode/, () => fillNoteState());
+watchConfig("output.video_min_tier", () => fillNoteState());
+watchConfig("output.video_dirs", () => fillNoteState());
+// ③ 存了 key → 「有 key 的模型」清单会变
+watchConfig(/(^|\.)api_key$/, async () => {
+  try {
+    await loadModels();
+    renderJudgeModel(CFG);
+    renderChatModelSel(CFG);
+  } catch (e) { /* 拉清单失败不影响配置已存 */ }
+});
+// ④ 方向池：弹窗里的池 + ② 卡片上的 chip/摘要，读的是同一份
+watchConfig("fetch.direction_pool", () => { renderPool(); renderDirections(); });
+// ⑤ 抓取方向（关键词列表）：② 卡片的标题行 + 弹窗顶部标签
+watchConfig("fetch.directions", () => { renderDirections(); });
+// ⑥ 评级的开关：③ 卡片右上角那个「已开 / 已关」
+watchConfig("judge.enabled", () => {
+  const el = $("sjudge");
+  if (!el) return;
+  const j = (CFG || {}).judge || {};
+  el.textContent = (j.enabled === false) ? "已关" : "已开";
+});
+// ⑦ 笔记根目录：④ 卡片上「写目录 / 只记账本」那个标签
+watchConfig("output.notes_root", () => {
+  const el = $("swrite");
+  if (el) el.textContent = ((CFG || {}).output || {}).notes_root ? "写目录" : "只记账本";
+});
+
+
+async function saveField(path, el) {
+  let val;
+  if (el.type === "checkbox") val = el.checked;
+  else if (el.type === "number") val = Number(el.value || 0);
+  else val = el.value;
+  // 诊断用：谁在什么时候写了什么。排查「开关莫名变回 false」时读 localStorage 里的 saverlog。
+  // ⚠️ 内存版（window.__SAVELOG）一刷新就没了，所以同步存一份到 localStorage。
+  (window.__SAVELOG = window.__SAVELOG || []).push({p: path, v: val, t: Date.now()});
+  if (window.__SAVELOG.length > 200) window.__SAVELOG.shift();
+  try {
+    const prev = JSON.parse(localStorage.getItem("saverlog") || "[]");
+    // 记调用栈：光知道「谁被写了」不够，还要知道「哪段代码写的」
+    let st = "";
+    try { st = String(new Error().stack || "").split("\n").slice(1, 4).join(" <- ").slice(0, 300); } catch (e2) {}
+    prev.push({p: path, v: val, t: Date.now(), st: st});
+    localStorage.setItem("saverlog", JSON.stringify(prev.slice(-200)));
+  } catch (e) { /* localStorage 满/禁用就算了，不影响保存 */ }
+  // key 留空 / 仍是打码值 = 不改，别拿它覆盖真值
+  if ((path.endsWith("api_key") || path === "asr.api.key") &&
+      (!val || String(val).includes("*"))) return;
+  const body = {};
+  setByPath(body, path, val);
+  let d;
+  try {
+    d = await hit("/api/config", {method: "POST", body: JSON.stringify({config: body})});
+  } catch (e) {
+    // 网络层就失败时也要指到字段——不然用户不知道是哪个框没存上
+    const f2 = el.closest ? el.closest(".f") : null;
+    const lb2 = f2 && f2.querySelector("label") ? f2.querySelector("label").textContent.trim() : "";
+    say("「" + (lb2 || path) + "」没保存上（连不上服务）", "err");
+    return;
+  }
+  if (!d || !d.ok) {
+    // **错误要指到具体字段**（2026-11-22，手册 12.2）：
+    // 原来只弹一句「自动保存失败：xxx —— judge.timeout」——`judge.timeout` 是内部字段名，
+    // 用户看不懂；而且只弹 toast，不知道是哪个框出的问题。
+    // 现在：那个输入框描红 2.6 秒 + 用它的 label 说话。
+    const f = el.closest ? el.closest(".f") : null;
+    const lbEl = f ? f.querySelector("label") : null;
+    const lb = lbEl ? lbEl.textContent.trim() : "";
+    try {
+      if (el.style) {
+        el.style.borderColor = "#ff7b72";
+        el.style.boxShadow = "0 0 0 2px rgba(255,123,114,.22)";
+        if (el.focus) el.focus();
+        setTimeout(() => {
+          el.style.borderColor = "";
+          el.style.boxShadow = "";
+        }, 2600);
+      }
+    } catch (e2) { /* 描红失败不影响报错 */ }
+    say("「" + (lb || path) + "」没保存上：" + ((d && d.error) || "未知"), "err");
+    return;
+  }
+  setByPath(CFG, path, val);      // 内存跟上，别让后面的判断用旧值
+  loadCaps();                     // 顶栏颜色 / 状态条可能变了
+  // 通知所有订阅了这个字段的显示去重画。
+  // 具体谁关心哪个字段，全在文件上方那张 `CFG_WATCHERS` 表里——
+  // **这里不再逐个 if**，因为每加一个显示点就得回来补一处，必然漏。
+  notifyConfigChange(path, val);
+}
+
+/** ④ 上的开关：是否下原文件。就地改，不用进设置。
+ *
+ *  ⚠️ 这里原本还有「笔记详略」一个下拉——2026-11-22 删掉了：
+ *  详略改成**按档配置**（`note_mode` 是 `{"1":"skip","2":"detail","3":"detail"}`），
+ *  一个下拉表达不了三档；而它写回去的是**字符串**，会把三档配置整个覆盖成 "detail"。
+ *  详略现在只从「设置 → 笔记」里配。
+ */
+async function saveOutputOpts() {
+  const patch = {
+    download_video: $("fdlvideo").value === "1",
+  };
+  // 转写开关也在这栏（2026-11-24）。`/api/config` 是**深合并**，
+  // 所以只传 `asr.enabled` 不会把模型/门槛那些字段冲掉（`saveBlockModel` 同理）。
+  const asrOn = $("fasr")
+    ? $("fasr").value === "1"
+    : !!(((CFG || {}).asr || {}).enabled);
+  const d = await hit("/api/config", {
+    method: "POST",
+    body: JSON.stringify({config: {output: patch, asr: {enabled: asrOn}}}),
+  });
+  if (!d.ok) { say( "保存失败：" + (d.error || ""), "err"); return; }
+  CFG = Object.assign({}, CFG || {}, {
+    output: Object.assign({}, (CFG || {}).output || {}, patch),
+    asr: Object.assign({}, (CFG || {}).asr || {}, {enabled: asrOn}),
+  });
+  say((patch.download_video ? "原文件下载已开启" : "原文件下载已关闭") +
+      " · " + (asrOn ? "转写已开启" : "转写已关闭"), "ok");
+  fillAutoCost();     // 消耗里那两行「下载：…」「转写：…」要跟着出现 / 消失
+  fillCapStates();    // 顶栏那两个开关的状态也要同步
+}
+/** 某个块单独选模型：选具体模型就脱离「总体模型」，选回第一项就重新跟随。 */
+async function saveBlockModel(sel, block, label) {
+  const opt = sel.selectedOptions[0];
+  const model = sel.value;
+  // 清空 model/api 就是「跟随总体模型」——llm_for 看到空值会用顶层 llm 兜底
+  const patch = model
+    ? {model: model, api: (opt && opt.dataset.api) || "deepseek"}
+    : {model: "", api: ""};
+  const body = {};
+  body[block] = patch;
+  const d = await hit("/api/config", {method: "POST", body: JSON.stringify({config: body})});
+  if (!d.ok) { say( "切模型失败：" + (d.error || ""), "err"); return; }
+  const next = Object.assign({}, CFG || {});
+  next[block] = Object.assign({}, next[block] || {}, patch);
+  CFG = next;
+  say( model ? (label + "模型已切到 " + model) : (label + "已改为跟随总体模型"), "ok");
+  loadCaps();          // 状态条上的 api / model 要跟着变
+}
+
+// 顶栏「停止」：只对能软取消的三个操作有效（后端每条前检查一次标志）
+if ($("btn-stop")) {
+  $("btn-stop").onclick = async () => {
+    $("btn-stop").disabled = true;
+    $("btn-stop").textContent = "停止中…";
+    try { await hit("/api/cancel", {method: "POST", body: "{}", nobusy: true}); }
+    catch (e) { /* 连不上就算了，那个请求会自己结束 */ }
+    finally {
+      setTimeout(() => {
+        $("btn-stop").disabled = false;
+        $("btn-stop").textContent = "■ 停止";
+      }, 1500);
+    }
+  };
+}
+// 文件路径点击（事件委托：这些是动态生成的，直接绑会漏）
+//
+// **点路径 = 直接打开**（2026-11-25 用户：「不是优先显示 obsidian」——
+// 之前点路径弹的是预览窗，把 Obsidian 挡在后面了）。
+// 想先看一眼的，点路径后面那个 👁 小图标。
+document.addEventListener("click", async (e) => {
+  const t = e.target;
+  if (!t || !t.closest) return;
+
+  // ① 预览图标
+  const pv = t.closest("a.fprev");
+  if (pv) {
+    e.preventDefault();
+    openFilePreview(pv.dataset.path || "");
+    return;
+  }
+
+  // ② 路径本身 → 直接打开
+  const a = t.closest("a.fpath");
+  if (!a) return;
+  e.preventDefault();
+  const path = a.dataset.path || "";
+  const d = await hit("/api/open", {method: "POST",
+    body: JSON.stringify({path: path}), label: "打开文件"});
+  if (d && d.ok) {
+    say("已用「" + (d.viewer || "系统默认") + "」打开", "ok");
+    return;
+  }
+  // 服务端不行 → 退回浏览器跳转（exe 版会走这条）
+  try {
+    const o = await hit("/api/obsidian?path=" + encodeURIComponent(path),
+                        {label: "找打开方式"});
+    if (o && o.ok && o.url) { window.location.href = o.url; return; }
+  } catch (_) { /* 忽略，走下一条 */ }
+  say("打不开：" + ((d && d.error) || "没有可用的阅览器"), "err");
+});
+if ($("btn-file-close")) $("btn-file-close").onclick = () => { $("modal-file").hidden = true; };
+// 「打开」先走服务端 `/api/open`（直接拉起，无浏览器确认框）；
+// 失败再退回原生 `<a href>` 跳转。
+//
+// 为什么这样排（2026-11-25）：服务已换成 Python 源码版，`/api/open` 实测 3/3 能切到 Obsidian。
+// 而浏览器跳转每次都会弹「是否打开 Obsidian?」，多一步。
+// **但 exe 版做不到服务端拉起**（PyInstaller 子进程起不了 Chromium），
+// 所以保留 href 兜底——它只对 exe 版有意义。
+if ($("btn-file-open")) {
+  $("btn-file-open").addEventListener("click", async (e) => {
+    e.preventDefault();
+    const a = $("btn-file-open");
+    const d = await hit("/api/open", {method: "POST",
+      body: JSON.stringify({path: FILE_CUR}), label: "打开文件"});
+    if (d && d.ok) {
+      say("已用「" + (d.viewer || "系统默认") + "」打开", "ok");
+      return;
+    }
+    // 服务端不行 → 退回浏览器原生跳转（需要 href 已预取好）
+    const href = a.getAttribute("href") || "#";
+    if (href && href !== "#") {
+      window.location.href = href;
+      return;
+    }
+    say("打不开：" + ((d && d.error) || "没有可用的阅览器"), "err");
+  });
+}
+// 点遮罩关闭（和别的弹窗一致）
+if ($("modal-file")) {
+  $("modal-file").addEventListener("click", (e) => {
+    if (e.target && e.target.id === "modal-file") $("modal-file").hidden = true;
+  });
+}
+
+$("fdlvideo").addEventListener("change", saveOutputOpts);
+if ($("fasr")) $("fasr").addEventListener("change", saveOutputOpts);
+// 转写的齿轮：直接打开「转写」那一组设置
+if ($("btn-asr-cfg")) $("btn-asr-cfg").onclick = () => openSettingsTo("asr");
+
+// ⚠️ `#judgemodel` 是 renderConfig **动态生成**的，脚本执行到这里时它还不存在。
+// 直接 $("judgemodel").addEventListener 会 TypeError，并**中断整个脚本**——
+// 表现是整页数据全变「—」、顶栏能力标签消失（2026-11-22 实犯一次）。
+// 所以走事件委托：元素什么时候被渲染出来都能接住。
+document.addEventListener("change", (e) => {
+  if (!e.target) return;
+  if (e.target.id === "judgemodel") saveBlockModel(e.target, "judge", "评级");
+  else if (e.target.id === "chatmodel") saveBlockModel(e.target, "chat", "对话");
+});
+
+// 视频方向的「添加 / 清空 / 回车」——这些控件同样是 renderConfig 动态生成的，必须走委托
+document.addEventListener("click", (e) => {
+  const t = e.target;
+  if (!t) return;
+  if (t.id === "vdiradd") addVideoDir();
+  else if (t.id === "vdirclear") { VIDEO_DIRS = []; renderVideoDirs(); }
+  // 「换 key」的输入框默认收起——key 配一次就很少再动，常驻一个密码框只是噪音。
+  // 收起状态下那行只写「换 API key · 留空则用环境变量 / 注册表里的」，不占地方。
+  else if (t.id === "judgekeytog" || t.id === "chatkeytog") {
+    const wrap = $((t.id === "judgekeytog" ? "judge" : "chat") + "keywrap");
+    if (!wrap) return;
+    // ⚠️ 判据只能是 `display === "none"`。别用 `!display`——
+    // 展开时 display 是空串，`!""` 也是 true，那样第二次点会再展开一次、永远收不回去。
+    const hidden = (wrap.style.display === "none");
+    wrap.style.display = hidden ? "block" : "none";
+    if (hidden) { const i = wrap.querySelector("input"); if (i) i.focus(); }
+  }
+  // 转写模型面板：按钮开合、点条目选、点底部手动填
+  else if (t.id === "asrmodelbtn") {
+    const p = $("asrmodelpanel");
+    if (!p) return;
+    p.hidden = !p.hidden;
+    if (!p.hidden) {
+      renderAsrModelList("");       // 先渲染：面板高度取决于内容，定位要用最终高度
+      placeAsrPanel();
+      const s = $("asrmodelsearch");
+      if (s) s.focus();
+    }
+  }
+  else if (t.closest && t.closest("[data-asr]")) {
+    const row = t.closest("[data-asr]");
+    pickAsrModel(row.dataset.asr, row.dataset.asrengine);
+  }
+  else if (t.closest && t.closest("[data-asradd]")) {
+    addAsrModel();
+  }
+});
+
+// 转写模型面板的搜索框
+document.addEventListener("input", (e) => {
+  if (e.target && e.target.id === "asrmodelsearch") renderAsrModelList(e.target.value);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.target && e.target.id === "vdirin" && e.key === "Enter") {
+    e.preventDefault();
+    addVideoDir();
+  }
+});
+
+// 改了「每天最多」/「一轮最多评」/「max_tokens」/「间隔」时，消耗和状态块都要跟着重算——
+// 这几个在三个不同的分组里，只能靠委托接住
+document.addEventListener("input", (e) => {
+  const p = (e.target && e.target.dataset) ? e.target.dataset.p : "";
+  if (p === "auto.max_per_day" || p === "limits.max_items_per_run" ||
+      p === "judge.max_tokens" || p === "auto.interval_minutes") {
+    fillAutoCost();
+    renderAutoState();     // 状态块的上限 / 间隔也读输入框，一起刷
+  }
+});
+
+// 「启用」是 checkbox，走 change 不走 input
+document.addEventListener("change", (e) => {
+  const p = (e.target && e.target.dataset) ? e.target.dataset.p : "";
+  if (p === "auto.enabled") renderAutoState();
+  // 评级「强度」：一个下拉同时定 max_tokens + temperature
+  if (e.target && e.target.id === "judgestrength") applyJudgeStrength(e.target.value);
+  // 转写「强度」（本机模型大小）：只写 asr.model，不动引擎
+  if (e.target && e.target.id === "asrsize") {
+    ASR_MODEL_CUR = e.target.value;
+    saveField("asr.model", {type: "text", value: ASR_MODEL_CUR});
+    fillAsrSizeHint();
+  }
+  // 方向弹窗里的「淘汰策略」和「抓取参数」：改动即保存（quiet，不弹提示）
+  if (e.target && ["rulemote", "rulepromote", "ruleretire"].includes(e.target.id)) {
+    savePoolRules(true);
+  }
+  // 自动调整那组：改一下就存，不另设「保存」按钮
+  if (e.target && ["autodirs", "autodirsmax", "autodirsper", "srcboost",
+                   "srcboostruns", "srchalve", "srchalveruns", "srcretire",
+                   "srccool"].includes(e.target.id)) {
+    saveAutoTune(true);
+  }
+  if (e.target && ["fproxy", "ftimeout", "fretries"].includes(e.target.id)) {
+    saveFetchParams(true);
+  }
+  // 下载 / 转写开关变了，消耗里那两行也要跟着出现 / 消失
+  // **消耗框读的字段很多**（间隔/每天最多/每轮条数/时间窗/max_tokens/下载门槛/转写门槛…），
+  // 「改哪个才重算」这种清单永远会漏——2026-11-23 设了 19:00-9:00，框里还显示 18:00-9:00。
+  // 它只是一段纯计算、没有副作用，**改任何字段都重算一次**，比维护清单可靠。
+  if (p) fillAutoCost();
+  // 转写引擎切本机 / 云端：两套参数是互斥的，显示对应那块
+  if (p === "asr.engine") {
+    const isApi = e.target.value === "api";
+    const lo = $("asr-local"), ap = $("asr-api");
+    if (lo) lo.style.display = isApi ? "none" : "";
+    if (ap) ap.style.display = isApi ? "" : "none";
+  }
+  // **自动保存**：设置里任何带 data-p 的控件，改完立刻写盘（2026-11-22 用户要求）。
+  // 放在最后：先把界面联动做完，再落盘。
+  // ④ 那个「下原文件」下拉没有 data-p，走自己的 saveOutputOpts。
+  if (p) saveField(p, e.target);
+});
+
+/** 「转写」那一行：**四种**状态要分清。
+
+ *  `null`  = 没转（档位不够 / 纯文章没音频）
+ *  `0` + asr_error 非空 = **转写失败**（原来这里也只说「没出字」，2026-11-24 改）
+ *  `0` + asr_error 空   = 转了，但音频里没人声
+ *  `>0`    = 转出 N 字
+ */
+/** 把「上次抓取各源结果」显示到 ① 栏（2026-11-24）。
+ *
+ *  只显示两个数：成功几个 / 失败几个。鼠标悬停看具体哪几个源挂了、为什么。
+ *  **失败要显眼**（用 --bad 色）—— 原来这信息只进对话区，而对话面板默认收起，
+ *  等于「抓取全挂了」这件事在界面上完全看不见。
+ */
+let LAST_FETCH = null;
+
+function showFetchResult(sources) {
+  LAST_FETCH = sources;
+  const el = $("sfetchres");
+  if (!el) return;
+  const okN = sources.filter((x) => x.ok).length;
+  const badN = sources.length - okN;
+  if (!badN) {
+    el.innerHTML = '<span style="color:var(--ok)">✓ ' + okN + "</span>";
+    el.title = "上次抓取：" + okN + " 个源全部正常";
+    return;
+  }
+  const bad = sources.filter((x) => !x.ok)
+    .map((x) => "· " + (x.source || "?") + "：" + String(x.reason || "失败").slice(0, 70));
+  el.innerHTML = '<span style="color:var(--ok)">✓ ' + okN + "</span>" +
+                 ' <span style="color:var(--bad)">✗ ' + badN + "</span>";
+  el.title = "上次抓取：\n" + bad.join("\n");
+}
+
+/** 打开文件预览（2026-11-24 用户：「能否直接从这里连接到文档」）。
+ *
+ *  为什么走 `/api/file` 而不是 `file://` 链接：从 http 页面点 file:// 会被浏览器拦；
+ *  而且接口能预览、能给出「文件不存在」这种明确原因，比点了没反应好。
+ */
+let FILE_CUR = "";
+
+/** 极简 Markdown 渲染（2026-11-24）。
+ *
+ *  **为什么不引 marked**：千里目的卖点是「单文件 exe、零外部依赖」，
+ *  CDN 一加，离线就用不了。这里只覆盖笔记里真会出现的语法：
+ *  标题 / 粗斜体 / 行内码 / 代码块 / 列表 / 引用 / 链接 / 分隔线 / frontmatter。
+ *
+ *  ⚠️ **必须先 esc 再替换** —— 笔记内容是用户/网页抓来的，里面写个 `<script>` 就会执行。
+ */
+function renderMd(src) {
+  const lines = String(src || "").replace(/\r\n/g, "\n").split("\n");
+  let html = "";
+  let inCode = false, inList = false, inFm = false, fmLines = [];
+
+  const closeList = () => { if (inList) { html += "</ul>"; inList = false; } };
+  const inline = (t) => esc(t)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+
+    // frontmatter：开头 --- 到下一个 --- ，收进一个折叠块，不占正文
+    if (i === 0 && /^---\s*$/.test(ln)) { inFm = true; continue; }
+    if (inFm) {
+      if (/^---\s*$/.test(ln)) {
+        inFm = false;
+        html += '<details style="margin-bottom:10px;color:var(--dim2);font-size:11px">'
+              + "<summary>文件头（source / 来源等）</summary><pre style=\"margin:6px 0;white-space:pre-wrap\">"
+              + esc(fmLines.join("\n")) + "</pre></details>";
+        fmLines = [];
+      } else { fmLines.push(ln); }
+      continue;
+    }
+
+    // 代码块
+    if (/^```/.test(ln)) {
+      if (inCode) { html += "</code></pre>"; inCode = false; }
+      else { closeList(); html += '<pre style="background:var(--surface);padding:8px;border-radius:6px;overflow:auto"><code>'; inCode = true; }
+      continue;
+    }
+    if (inCode) { html += esc(ln) + "\n"; continue; }
+
+    // 标题
+    const h = /^(#{1,6})\s+(.*)$/.exec(ln);
+    if (h) {
+      closeList();
+      const lv = Math.min(6, h[1].length);
+      const sz = [0, 18, 15, 13.5, 12.5, 12, 12][lv];
+      html += '<div style="font-size:' + sz + "px;font-weight:600;margin:"
+            + (lv <= 2 ? "14px" : "10px") + " 0 6px\">" + inline(h[2]) + "</div>";
+      continue;
+    }
+
+    // 分隔线
+    if (/^\s*---+\s*$/.test(ln)) { closeList(); html += '<hr style="border:0;border-top:1px solid var(--line);margin:12px 0">'; continue; }
+
+    // 引用
+    const q = /^>\s?(.*)$/.exec(ln);
+    if (q) {
+      closeList();
+      html += '<div style="border-left:2px solid var(--line);padding-left:10px;color:var(--dim);margin:6px 0">'
+            + inline(q[1]) + "</div>";
+      continue;
+    }
+
+    // 列表
+    const li = /^\s*[-*+]\s+(.*)$/.exec(ln);
+    if (li) {
+      if (!inList) { html += '<ul style="margin:6px 0;padding-left:20px">'; inList = true; }
+      html += "<li>" + inline(li[1]) + "</li>";
+      continue;
+    }
+
+    // 空行
+    if (!ln.trim()) { closeList(); html += '<div style="height:6px"></div>'; continue; }
+
+    closeList();
+    html += '<div style="margin:3px 0">' + inline(ln) + "</div>";
+  }
+  if (inCode) html += "</code></pre>";
+  if (inList) html += "</ul>";
+  return html;
+}
+
+async function openFilePreview(path) {
+  const modal = $("modal-file");
+  if (!modal) return;
+  FILE_CUR = path || "";
+  $("filetitle").textContent = (path || "").split(/[\\/]/).pop() || "文件";
+  $("filetitle").title = path || "";
+  $("filebody").textContent = "读取中…";
+  modal.hidden = false;
+  // 预取打开链接（2026-11-24）：必须在**用户点击之前**把 href 准备好，
+  // 点击时才是原生跳转（有手势）。这里失败了不影响预览。
+  const openA = $("btn-file-open");
+  if (openA) {
+    openA.setAttribute("href", "#");
+    hit("/api/obsidian?path=" + encodeURIComponent(path), {label: "找打开方式"})
+      .then((o) => {
+        if (o && o.ok && o.url) {
+          openA.setAttribute("href", o.url);
+          openA.removeAttribute("target");
+        }
+      })
+      .catch(() => {});
+  }
+  try {
+    const d = await hit("/api/file?path=" + encodeURIComponent(path), {label: "读文件"});
+    if (!d.ok) {
+      $("filebody").textContent = "读不了：" + (d.error || "未知原因");
+      return;
+    }
+    // 笔记都是 .md：渲染一下（renderMd 在下面）。别的扩展名直接显示原文。
+    const isMd = /\.(md|markdown)$/i.test(path || "");
+    if (isMd && typeof renderMd === "function") {
+      $("filebody").innerHTML = renderMd(d.text || "");
+      $("filebody").style.whiteSpace = "normal";
+    } else {
+      $("filebody").textContent = d.text || "（空文件）";
+      $("filebody").style.whiteSpace = "pre-wrap";
+    }
+  } catch (e) {
+    // ⚠️ **必须兜住**（2026-11-24 用户截图：一直「读取中…」）。
+    // 原来没有 try/catch，`hit()` 一 reject 这个函数就地终止，
+    // 弹窗永远停在「读取中…」且不给任何原因 —— 比报错还难查。
+    $("filebody").textContent = "读不了：" + ((e && e.message) || "请求没返回");
+  }
+}
+
+function asrLine(it) {
+  if (it.asr_chars === null || it.asr_chars === undefined) {
+    return '<span style="color:var(--dim2)">没转写</span>';
+  }
+  if (!it.asr_chars) {
+    const e = String(it.asr_error || "").trim();
+    if (e) {
+      // **失败要说原因**：只说「转过但没出字」，用户会以为音频里没人说话
+      return `<span style="color:var(--warn)">转写失败：${esc(e)}</span>`;
+    }
+    // 没有原因 = 老数据（2026-11-24 之前没记 asr_error）。
+    // **不要断言「没人声」** —— 那条记录里可能其实是代理挂了，只是当时没留证据。
+    return '<span style="color:var(--dim2)">转过，但没出字（原因未记录）</span>';
+  }
+  const p = it.asr_path
+    ? `<span style="color:var(--fg)">${esc(it.asr_path)}</span>`
+    : `<span style="color:var(--dim2)">（只进了摘要）</span>`;
+  return `<span style="color:var(--fg)">${it.asr_chars} 字</span> · ${p}`;
+}
+
+function showItem(it) {
+  const tierTxt = it.tier ? (it.tier + " 分") : "未评";
+  const when = it.ts ? new Date(it.ts * 1000).toLocaleString("zh-CN") : "";
+  $("itembody").innerHTML =
+    `<div style="font-size:14px;line-height:1.5;margin-bottom:8px">${esc(it.title || it.key)}</div>` +
+    (String(it.title_zh || "").trim()
+      ? `<div style="font-size:13px;color:var(--dim2);margin:-4px 0 10px">${esc(it.title_zh)}</div>` : "") +
+    `<div style="color:var(--dim2);font-size:12px;margin-bottom:12px">` +
+    `${esc(it.source || "")} · ${tierTxt}${when ? " · " + esc(when) : ""}</div>` +
+    (it.why ? `<div style="margin-bottom:12px"><div style="font-size:11px;color:var(--dim2)">为什么这档</div>` +
+      `<div style="font-size:13px">${esc(it.why)}</div></div>` : "") +
+    /* 去向（2026-11-22 用户要求）：这条最终去哪了——写没写笔记、下没下源文件、转没转。
+       **没有的也要写「没有」**，不能因为是空就不显示——否则「没做」和「还没做」分不清。 */
+    `<div style="margin-bottom:12px">
+       <div style="font-size:11px;color:var(--dim2);margin-bottom:4px">去向</div>
+       <div style="font-size:12px;line-height:1.9;border-left:2px solid var(--line);padding-left:10px">
+         <div>笔记&nbsp;&nbsp; ${it.note_path
+             ? `<a href="#" class="fpath" data-path="${esc(it.note_path)}"
+                   title="点一下直接在 Obsidian 里打开">${esc(it.note_path)}</a>` +
+               `<a href="#" class="fprev" data-path="${esc(it.note_path)}"
+                   title="先预览（不打开 Obsidian）" style="margin-left:6px;
+                   color:var(--dim2);text-decoration:none">👁</a>`
+             : `<span style="color:var(--dim2)">没写</span>`}</div>
+         <div>源文件 ${it.file_path
+             ? `<a href="#" class="fpath" data-path="${esc(it.file_path)}"
+                   title="点一下直接打开">${esc(it.file_path)}</a>` +
+               `<a href="#" class="fprev" data-path="${esc(it.file_path)}"
+                   title="先预览" style="margin-left:6px;
+                   color:var(--dim2);text-decoration:none">👁</a>`
+             : `<span style="color:var(--dim2)">没下载</span>`}</div>
+         <div>转写&nbsp;&nbsp; ${asrLine(it)}</div>
+       </div>
+     </div>` +
+    (it.url ? `<div style="margin-bottom:12px"><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a></div>` : "") +
+    /* 已读 / 收藏（2026-11-23）。**不叫"标记已读"而是一次性动作**：
+       点开详情时已经自动标过已读了，这里主要给「收藏」用的。
+       两个按钮并列，切换后原地改字，不重开弹窗。 */
+    `<div style="margin-bottom:10px;display:flex;gap:8px">
+       <button class="mini" id="mk-star">${it.star ? "★ 已收藏（点击取消）" : "☆ 收藏"}</button>
+       <button class="mini" id="mk-read">${it.read ? "○ 标为未读" : "● 标为已读"}</button>
+     </div>` +
+    `<div style="color:var(--dim2);font-size:11px">key: ${esc(it.key)}</div>`;
+  $("modal-item").hidden = false;
+
+  // 收藏 / 已读：写完就地更新按钮文字，**不重绘整个弹窗**（重绘会闪、也会丢滚动位置）
+  const btnStar = $("mk-star"), btnRead = $("mk-read");
+  if (btnStar) {
+    btnStar.onclick = async () => {
+      const want = it.star ? 0 : 1;
+      btnStar.disabled = true;
+      try {
+        const d = await hit("/api/item/mark", {method: "POST",
+          body: JSON.stringify({key: it.key, star: !!want})});
+        if (d.ok) {
+          it.star = want;
+          btnStar.textContent = it.star ? "★ 已收藏（点击取消）" : "☆ 收藏";
+        } else {
+          say("收藏没成功：" + (d.error || "未知"), "err");
+        }
+      } finally {
+        btnStar.disabled = false;
+      }
+    };
+  }
+  if (btnRead) {
+    btnRead.onclick = async () => {
+      const want = it.read ? 0 : 1;
+      btnRead.disabled = true;
+      try {
+        const d = await hit("/api/item/mark", {method: "POST",
+          body: JSON.stringify({key: it.key, read: !!want})});
+        if (d.ok) {
+          it.read = want;
+          btnRead.textContent = it.read ? "○ 标为未读" : "● 标为已读";
+        } else {
+          say("标记没成功：" + (d.error || "未知"), "err");
+        }
+      } finally {
+        btnRead.disabled = false;
+      }
+    };
+  }
+}
+
+/** 长操作的进度轮询（2026-11-23 用户：「像跑一轮这种带进度的操作必须配进度」）。
+ *  为什么轮询不用 SSE：一秒一次够用、断线自愈、不用管连接生命周期。
+ *  返回一个 stop 函数，**调用方必须在 finally 里调它**——不然请求结束后还在刷。
+ */
+/** 长操作的进度轮询。**同时写两个地方**（2026-11-24 修）：
+
+ *   ① 对话区的气泡（打开对话面板时能看到，属于历史记录）
+ *   ② **顶栏中间那条 `#busybar`** —— 这个才是用户真正会看到的。
+ *
+ *  为什么加 ②：`#chatpane` **默认是收起的**，所以「跑一轮」的进度一直写在
+ *  一个看不见的地方。用户点完跑一轮问我「进度条在哪呢」，就是这个问题。
+ *  ——「藏在收起面板里的东西等于不存在」，和顶栏模型 chip 那次是同一个教训。
+ */
+function startProgress(tipEl, label) {
+  let stopped = false;
+  const setText = (t) => {
+    if (tipEl && tipEl.firstChild) tipEl.firstChild.textContent = t;
+    const bar = $("busybar");
+    if (bar) { bar.textContent = t; bar.hidden = false; }
+  };
+  const tick = async () => {
+    if (stopped) return;
+    try {
+      const d = await hit("/api/progress", {nobusy: true});
+      const pg = (d && d.progress) || {};
+      if (stopped) return;
+      if (!pg.stage) {
+        setText(label + "中…（准备中）");
+      } else {
+        const st = pg.stage === "fetch" ? "抓取" : pg.stage === "judge" ? "评级" : pg.stage;
+        const n = pg.total ? (pg.done + "/" + pg.total) : "…";
+        const unit = pg.stage === "fetch" ? " 源" : pg.stage === "judge" ? " 条" : "";
+        const tail = pg.detail ? (" · " + pg.detail) : "";
+        // **带上已耗时**（2026-11-24）：抓取会卡在最后几个源上等网络超时，
+        // 实测 `15/20` 停过 100 多秒。光看数字不动会以为死了；
+        // 有个往上走的秒数，至少能判断「在等」还是「真卡住」。
+        const el = pg.elapsed ? (" · 已 " + pg.elapsed + "s") : "";
+        setText(label + "中… " + st + " " + n + unit + tail + el);
+      }
+    } catch (e) { /* 网络抖一下就跳过这一拍 */ }
+    if (!stopped) setTimeout(tick, 1000);
+  };
+  setText(label + "中…（准备中）");   // 立刻显示，别等第一拍
+  setTimeout(tick, 400);
+  return () => {
+    stopped = true;
+    const bar = $("busybar");
+    if (bar) bar.hidden = true;      // 结束时收起顶栏那条
+  };
+}
+
+async function action(path, label, body) {
+  // 只禁「会重复触发同一个动作」的那三个按钮。
+  // 原来禁的是**页面上所有 button**——评级每条要 12 秒左右，跑 30 条就是六分钟，
+  // 这段时间里连「刷新」「设置」和卡片的齿轮都点不动，人只能干等（2026-11-22 用户报「都点不动了」）。
+  const btns = [...document.querySelectorAll("#btn-judge, #btn-run, #btn-fetch")];
+  btns.forEach((b) => b.disabled = true);
+  // 顶栏「停止」在这三种操作期间出现（2026-11-24）。
+  // 它能停的正是这三个接口：`/api/cancel` 只置位，后端每条前检查一次。
+  const stopBtn = $("btn-stop");
+  if (stopBtn) stopBtn.style.display = "";
+  // 「中…」先占一条，结束后**删掉它**再写结果。
+  // 原来只追加不清理：请求被打断（服务重启、断网）时这条会永远挂在对话区。
+  const tip = say(label + "中…（准备中）", "info");
+  const stopProg = startProgress(tip, label);
+  try {
+    const d = await hit(path, {method: "POST", body: JSON.stringify(body || {}), nobusy: true});
+    stopProg();
+    tip.remove();
+    if (!d.ok) { say(label + "失败：" + (d.error || "未知"), "err"); return; }
+    const parts = [];
+    if (d.added !== undefined) parts.push("新增 " + d.added);
+    if (d.judged !== undefined) parts.push("评了 " + d.judged);
+    if (d.notes !== undefined) parts.push("写笔记 " + d.notes);
+    if (d.videos) parts.push("下视频 " + d.videos);
+    if (d.queue !== undefined) parts.push("队列 " + d.queue);
+    // 抓取/跑一轮会带回每个源的真实结果 —— 存下来显示在 ① 栏
+    if (Array.isArray(d.sources) && d.sources.length) showFetchResult(d.sources);
+    say(label + "完成：" + parts.join(" · "), "ok");
+    loadStats();
+    loadCaps();
+  } catch (e) {
+    stopProg();
+    tip.remove();
+    say(label + "中断：" + (e && e.message ? e.message : "请求没返回"), "err");
+  } finally {
+    btns.forEach((b) => b.disabled = false);
+    if (stopBtn) stopBtn.style.display = "none";
+  }
+}
+
+function bubble(who, text, kind) {
+  const w = document.createElement("div");
+  w.className = "bubble " + (kind || "bot");
+  const s = document.createElement("span");
+  s.className = "who";
+  s.textContent = who;
+  w.appendChild(s);
+  w.appendChild(document.createTextNode(text));
+  $("chatlog").appendChild(w);
+  $("chatlog").scrollTop = $("chatlog").scrollHeight;
+  return w;
+}
+
+async function sendChat() {
+  const t = $("chatinput").value.trim();
+  if (!t) return;
+  bubble("你", t, "user");
+  $("chatinput").value = "";
+  const btn = $("btn-chat");
+  btn.disabled = true;
+  try {
+    const d = await hit("/api/chat", {method: "POST", body: JSON.stringify({text: t}), label: "等模型回答"});
+    if (!d.ok) {
+      say( d.error || "失败", "err");
+      if (d.need_key) { openSettings(true); return; }
+      return;
+    }
+    bubble("千里目", d.reply, "bot");
+    const changed = d.changed || [];
+    changed.forEach((c) => {
+      bubble("已改动", c.path + "：" + JSON.stringify(c.from) + " → " + JSON.stringify(c.to), "change");
+    });
+    if (changed.length) { loadConfig(); loadStats(); }
+  } catch (e) {
+    say( String(e), "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$("btn-chat").onclick = sendChat;
+$("chatinput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); }
+});
+
+// ── 数据源自绘下拉：开合 / 就地填写 ──
+$("srcdd-btn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  const l = $("srcdd-list");
+  if (l) l.hidden = !l.hidden;
+});
+$("srcfill-ok").addEventListener("click", commitSrcFill);
+$("srcfill-no").addEventListener("click", closeSrcFill);
+$("srcfill-in").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); commitSrcFill(); }
+  if (e.key === "Escape") closeSrcFill();
+});
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#srcdd")) closeSrcDD();
+});
+
+$("btn-refresh").onclick = () => { ping(); loadStats(); loadConfig(); };
+$("btn-reload").onclick = loadConfig;
+$("btn-save-raw").onclick = saveConfigRaw;
+$("btn-settings").onclick = () => openSettings(true);
+$("btn-settings-close").onclick = () => openSettings(false);
+$("btn-tools").onclick = () => openTools(true);
+$("btn-tools-close").onclick = () => openTools(false);
+// ① 原来还有个「＋ 从模板新增」按钮，2026-11-22 删掉了：
+// 下面那个下拉里已经有「可添加（选中即加）」一组（带 ＋ 的模板），设置里也有「＋ 新建」——
+// 同一个动作三个入口，最上面那个纯属占地方。
+$("btn-opendir").onclick = () => { $("modal-dir").hidden = false; };
+// ④ 的「不下载」旁边那个齿轮：直接打开「下载原文件」那一组（门槛 / 方向 / 目录 / 上限都在那儿）
+$("btn-video-cfg").onclick = () => openSettingsTo("video");
+$("btn-dir-close").onclick = () => { $("modal-dir").hidden = true; };
+$("btn-adddir").onclick = () => addPoolDir();
+// ⚠️ 原来的「保存参数」「保存策略」两个按钮已删（改成改动即保存），
+// 对应的 `$("btn-savefetch").onclick` / `$("btn-saverules").onclick` 也必须删——
+// 元素不存在时 null.onclick 会抛 TypeError，把整页脚本从这里截断。
+$("modal-dir").addEventListener("click", (e) => {
+  if (e.target.id === "modal-dir") $("modal-dir").hidden = true;
+});
+$("caps").addEventListener("click", (e) => {
+  const g = e.target.closest("[data-gear]");
+  if (g) { openSettingsTo(g.dataset.gear); return; }
+  const b = e.target.closest("[data-cap]");
+  if (b) toggleCap(b.dataset.cap);
+});
+// 流水线每步的 ⚙：直接打开那一步的设置
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-cfg]");
+  if (b) openSettingsTo(b.dataset.cfg);
+});
+$("modal-settings").addEventListener("click", (e) => {
+  if (e.target.id === "modal-settings") openSettings(false);
+});
+$("modal-tools").addEventListener("click", (e) => {
+  if (e.target.id === "modal-tools") openTools(false);
+});
+$("btn-item-close").onclick = () => { $("modal-item").hidden = true; };
+// 新增转写模型弹窗
+$("btn-asradd-ok").onclick = () => confirmAsrAdd();
+$("btn-asradd-cancel").onclick = () => { $("modal-asradd").hidden = true; };
+$("btn-asradd-close").onclick = () => { $("modal-asradd").hidden = true; };
+$("modal-asradd").addEventListener("click", (e) => {
+  if (e.target.id === "modal-asradd") $("modal-asradd").hidden = true;
+});
+$("modal-item").addEventListener("click", (e) => {
+  if (e.target.id === "modal-item") $("modal-item").hidden = true;
+});
+$("cfgform").addEventListener("click", (e) => {
+  if (e.target.id === "btn-addsrc") { openTemplates(); return; }
+  if (e.target.id === "btn-testsrc") { testSource(); return; }
+  if (e.target.id === "btn-delsrc") { delSource(); return; }
+  // 日报这两个按钮在设置里，每次 renderConfig 都会重建 → 只能靠委托
+  if (e.target.id === "btn-mk-report") { makeReport(); return; }
+  if (e.target.id === "btn-open-report") { openReport(); return; }
+  if (e.target.id === "btn-copy-autostart") { copyAutostartCmd(); return; }
+});
+$("cfgform").addEventListener("change", (e) => {
+  if (e.target.id === "srcsel") {
+    stashSrc();                       // 切走之前先把当前这条存回数组
+    SRC_IDX = Number(e.target.value || 0);
+    renderSrcArea();
+  }
+});
+
+// ── 模型选择器（搜索 + 提供方分组 + 右侧说明）──
+// ── 开机自启：只读状态 + 一条能复制的命令 ──
+// 为什么不给「一键装」按钮：打包后的 exe 拿不到建计划任务的权限，
+// 点了必然报错。**能做的和做不到的分开摆**，比放个假装能用的按钮诚实。
+async function loadAutostart() {
+  const st = $("autostartstate");
+  const cmd = $("autostartcmd");
+  if (!st) return;
+  st.textContent = "读取中…";
+  st.style.color = "var(--dim2)";
+  const d = await hit("/api/autostart");
+  if (!d.ok) {
+    st.textContent = "读不到状态：" + (d.error || "未知");
+    st.style.color = "var(--warn)";
+    return;
+  }
+  if (d.installed) {
+    st.textContent = d.detail || "已安装";        // detail 里已经写了「已安装 · 状态=…」，别再前缀一次
+    st.style.color = "var(--ok)";
+    if (cmd) cmd.value = "";
+    const c = $("btn-copy-autostart");
+    if (c) c.style.display = "none";
+  } else {
+    st.textContent = d.detail || "未安装";
+    st.style.color = "var(--warn)";
+    if (cmd) cmd.value = d.command || "";
+    const c = $("btn-copy-autostart");
+    if (c) c.style.display = "";
+  }
+}
+
+async function copyAutostartCmd() {
+  const v = ($("autostartcmd") || {}).value || "";
+  if (!v) return;
+  try {
+    await navigator.clipboard.writeText(v);
+    say( "命令已复制，粘到 PowerShell 里跑一次就好", "ok");
+  } catch (e) {
+    // 浏览器不给剪贴板权限时，至少让文本可选中
+    if ($("autostartcmd").select) $("autostartcmd").select();
+    say( "复制被浏览器拦了，已经帮你选中，按 Ctrl+C", "info");
+  }
+}
+// ⚠️ 这个按钮在 #cfgform 里，是 renderConfig 动态生成的——
+// **不能在顶层直接 `$("btn-copy-autostart").onclick = ...`**：那时元素还不存在，
+// 抛 TypeError 会把后面的整段脚本一起掐掉（表现为「设置弹窗根本打不开」）。
+// 绑定统一放在 #cfgform 的 click 委托里。
+
+// ── 巡检日报：软件自己出的汇总，界面上要能看见（否则它只活在文件夹里）──
+async function openReport() {
+  $("modal-report").hidden = false;
+  $("reportbody").style.display = "none";
+  await loadReportList();
+}
+
+async function loadReportList() {
+  const box = $("reportlist");
+  if (!box) return;
+  box.innerHTML = '<div style="color:var(--dim2);font-size:12px">读取中…</div>';
+  const d = await hit("/api/report");
+  if (!d.ok) {
+    box.innerHTML = '<div style="color:var(--warn);font-size:12px">' + esc(d.error || "读不到") + '</div>';
+    return;
+  }
+  if (!d.count) {
+    box.innerHTML = '<div style="color:var(--dim2);font-size:12px">还没有日报。' +
+      (d.enabled ? '每天 ' + d.hour + ' 点后会自动生成一份；也可以点右上角「现在生成」。'
+                 : '日报是关着的，去设置里打开，或点「现在生成」试一份。') + '</div>';
+    return;
+  }
+  box.innerHTML = '<div style="color:var(--dim2);font-size:11px;margin-bottom:4px">最近 ' +
+    d.count + ' 份 · 点一天看内容</div><div class="row" style="flex-wrap:wrap;gap:6px">' +
+    d.items.map((it) => '<button class="mini" data-report="' + esc(it.date) + '">' +
+      esc(it.date) + '</button>').join("") + '</div>';
+  box.querySelectorAll("[data-report]").forEach((b) => {
+    b.addEventListener("click", () => loadReport(b.dataset.report));
+  });
+}
+
+async function loadReport(date) {
+  const body = $("reportbody");
+  body.style.display = "";
+  body.textContent = "读取中…";
+  const d = await hit("/api/report?read=" + encodeURIComponent(date));
+  body.textContent = d.ok
+    ? (d.text || "（空）").replace(/\r\n/g, "\n")     // Windows 换行在 <pre> 里会多出空行
+    : (d.error || "读不到");
+}
+
+async function makeReport() {
+  const body = $("reportbody");
+  if (body) { body.style.display = ""; body.textContent = "生成中…（要读账本，几秒）"; }
+  const d = await hit("/api/report-make", {method: "POST", body: "{}", label: "生成日报"});
+  if (!d.ok) {
+    // 失败时把接口给的诊断一起显示——只给一句「没生成」没法定位
+    const dbg = d.debug
+      ? "\n\n" + Object.keys(d.debug).map((k) => k + "：" + d.debug[k]).join("\n")
+      : "";
+    if (body) body.textContent = "没生成：" + (d.error || "未知") + dbg;
+    say( "日报没生成：" + (d.error || "") + (d.debug ? "（详情见弹窗）" : ""), "err");
+    return;
+  }
+  if (body) body.textContent = d.text || "（空）";
+  say( "日报已生成：" + d.path, "ok");
+  await loadReportList();
+}
+
+$("btn-report-close").onclick = () => { $("modal-report").hidden = true; };
+$("btn-report-make").onclick = makeReport;
+$("modal-report").addEventListener("click", (e) => {
+  if (e.target.id === "modal-report") $("modal-report").hidden = true;
+});
+
+//: 上一次是哪个按钮打开的（算位置用）。
+let _MODEL_ANCHOR = null;
+
+/* **把模型面板搬出隐藏父级**（2026-11-23 踩）：
+   面板原来在 `#chatpick` → `#chatpane` 里，而对话面板默认 `hidden`。
+   父级 `display:none` **会连 `position:fixed` 的子元素一起吞掉** ——
+   样式算出来 top=45px 但 getBoundingClientRect 全 0，表现为「点了没反应」。
+   挂到 body 下就不受任何祖先的显示状态影响了。 */
+(function hoistModelPanel() {
+  const p = document.getElementById("modelpanel");
+  if (p && p.parentElement !== document.body) document.body.appendChild(p);
+})();
+
+async function toggleModelPanel(show, anchor) {
+  const p = $("modelpanel");
+  if (!p) return;
+  const willShow = (show === undefined) ? p.hidden : show;
+  p.hidden = !willShow;
+  if (!willShow) return;
+
+  _MODEL_ANCHOR = anchor || $("modelbtn");
+
+  // **按触发按钮算位置**（fixed 定位）：
+  //   · 顶栏 chip 在页面顶部 → 面板往下展开
+  //   · 对话面板的模型按钮在底部 → 面板往上展开
+  // 这样同一个面板能挂两处，不用维护两份列表。
+  const r = _MODEL_ANCHOR ? _MODEL_ANCHOR.getBoundingClientRect() : null;
+  if (r) {
+    const W = 340;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    let left = Math.min(r.left, vw - W - 12);
+    left = Math.max(12, left);
+    p.style.left = left + "px";
+    // 下面放得下就往下，放不下就往上
+    const below = vh - r.bottom;
+    if (below >= 220 || r.top < 260) {
+      p.style.top = (r.bottom + 6) + "px";
+      p.style.bottom = "auto";
+    } else {
+      p.style.top = "auto";
+      p.style.bottom = (vh - r.top + 6) + "px";
+    }
+  }
+
+  $("modelsearch").value = "";
+  await loadModels();          // 每次打开都重问一遍：key 可能刚配好
+  renderModelList("");
+  setTimeout(() => $("modelsearch").focus(), 0);
+}
+
+async function pickModel(model, api) {
+  const patch = {llm: {model: model, api: api || "deepseek"}};
+  const d = await hit("/api/config", {method: "POST", body: JSON.stringify({config: patch})});
+  if (!d.ok) { say( "切换模型失败：" + (d.error || "未知"), "err"); return; }
+  // 只更新内存与按钮，**不重绘配置区**——否则用户还没保存的编辑会被冲掉
+  CFG = Object.assign({}, CFG || {},
+    {llm: Object.assign({}, (CFG || {}).llm || {}, patch.llm)});
+  renderChatModel(CFG);
+  toggleModelPanel(false);
+  say( "模型已切到 " + model, "ok");
+}
+
+$("modelbtn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  toggleModelPanel(undefined, e.currentTarget);
+});
+$("modelsearch").addEventListener("input", (e) => renderModelList(e.target.value));
+$("modelsearch").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { toggleModelPanel(false); $("modelbtn").focus(); }
+  if (e.key === "Enter") {
+    const first = document.querySelector("#modellist .mrow");
+    if (first) pickModel(first.dataset.model, first.dataset.api);
+  }
+});
+$("modellist").addEventListener("click", (e) => {
+  if (e.target.closest("[data-add]")) {      // ＋ 新增模型 → 去设置里配 key
+    toggleModelPanel(false);
+    openSettings(true);
+    return;
+  }
+  const row = e.target.closest(".mrow");
+  if (row && row.dataset.model) pickModel(row.dataset.model, row.dataset.api);
+});
+document.addEventListener("click", (e) => {
+  // 面板是 fixed 的、挂在 body 上（不在 #modelpick 里），所以三个都要排除：
+  // 面板自己、对话面板的按钮、顶栏 chip。
+  const p = $("modelpanel");
+  if (!p || p.hidden) return;
+  if (p.contains(e.target)) return;
+  if ($("modelbtn") && $("modelbtn").contains(e.target)) return;
+  if ($("modelchip") && $("modelchip").contains(e.target)) return;
+  toggleModelPanel(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") toggleModelPanel(false);
+});
+$("btn-fetch").onclick = () => action("/api/fetch", "抓取");
+
+// 主界面「▶ 抓取」：抓所有启用的源（2026-11-25 加，原来只藏在设置弹窗里）
+$("btn-fetch-main").onclick = () => action("/api/fetch", "抓取");
+
+// 「⚡ 临时抓」：给 mid 或关键词就抓，**不写进配置**（走 /api/fetch 的 adhoc）
+(function () {
+  const m = $("modal-adhoc"), mid = $("adhoc-mid"), kw = $("adhoc-kw"),
+        quota = $("adhoc-quota"), days = $("adhoc-days"),
+        msg = $("adhoc-msg"), go = $("btn-adhoc-go");
+  if (!m || !mid || !kw || !go) return;
+  function close() { m.hidden = true; }
+  $("btn-adhoc").onclick = () => { m.hidden = false; msg.textContent = "抓完会自动进队列，去 ③ 评级那边判档"; mid.focus(); };
+  $("btn-adhoc-close").onclick = close;
+  m.addEventListener("click", (e) => { if (e.target === m) close(); });
+  go.onclick = async () => {
+    const spec = {};
+    const mv = mid.value.trim();
+    const kv = kw.value.trim();
+    if (mv) spec.up = Number(mv);
+    else if (kv) spec.keyword = kv;
+    else { msg.textContent = "mid 和关键词填一个"; return; }
+    spec.quota = Number(quota.value || 9999);
+    spec.days = Number(days.value || 0);
+    msg.textContent = "抓取中…（UP 主模式翻页会慢一点）";
+    go.disabled = true;
+    try {
+      const r = await fetch("/api/fetch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ adhoc: spec }),
+      });
+      const j = await r.json();
+      const failed = (j.sources || []).filter((x) => !x.ok);
+      msg.textContent = "抓到 " + (j.added ?? 0) + " 条，队列 " + (j.queue ?? "?") +
+        (failed.length ? "；" + failed.length + " 个源失败（" + ((failed[0] || {}).reason || "") + "）" : "");
+      if (typeof loadStats === "function") loadStats();
+    } catch (e) {
+      msg.textContent = "失败：" + e;
+    } finally {
+      go.disabled = false;
+    }
+  };
+})();
+$("btn-judge").onclick = () => action("/api/judge", "评级");
+$("btn-run").onclick = () => action("/api/run", "跑一轮");
+
+ping(); loadStats(); loadConfig();
+
+// ── 对话：右下角悬浮球。默认收起，点 💬 拉出来，点「收起」放回去 ──
+(function () {
+  const pane = $("chatpane"), fab = $("chatfab"), closeBtn = $("btn-chat-close");
+  if (!pane || !fab || !closeBtn) return;
+  function show(v) {
+    pane.hidden = !v;
+    fab.hidden = v;
+    if (v) setTimeout(() => { const i = $("chatinput"); if (i) i.focus(); }, 30);
+  }
+  fab.onclick = () => show(true);
+  closeBtn.onclick = () => show(false);
+})();
+</script>
+</body>
+</html>

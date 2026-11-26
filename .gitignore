@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# 备份文件（2026-11-26 已把历史 .bak 挪进 _bak-归档\）
+*.bak
+*.bak-*
+_bak-归档/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

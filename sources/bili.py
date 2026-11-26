@@ -1,0 +1,323 @@
+# -*- coding: utf-8 -*-
+"""B站 数据源 —— 搜索 / 字幕 / 视频详情。
+
+**零第三方依赖**：用 urllib 直调公开接口，不引 `bilibili_api`。
+代价是 **wbi 签名要自己实现**（B站 2023 年后的防爬），约 40 行。
+
+配置示例：
+
+```json
+{
+  "name": "B站·搜索",
+  "type": "bili",
+  "mode": "search",
+  "keyword": "缺氧 攻略",
+  "order": "pubdate",          // totalrank / click / pubdate / dm
+  "days": 7,                   // 只看最近 N 天发的
+  "quota": 3,
+  "with_subtitle": true        // 取字幕喂给 judge（慢，但判得准）
+}
+```
+
+`mode` 两种：
+- `search` —— 按关键词搜
+- `up` —— 按 UP 主 mid 拉他最近发的
+
+**风控经验全部抄自鱼塘**（`~/.dsh/bili-duty/mcp_server.py`，用真金白银换的）：
+- `-412` 是风控，**不能吞成「0 条结果」**
+- **翻页间隔 ≥0.4s**
+- **每一条单独 try**，一条失败不能打断整批
+- **整页没命中就停**，别白烧额度
+"""
+import hashlib
+import json
+import os
+import re
+import time
+import urllib.parse
+
+from .base import Item, Source, SourceError, register
+
+# ── wbi 签名（B站 2023 后的参数校验）──
+_MIXIN_TAB = [
+    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+    27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+    37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+    22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+]
+
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+
+# 鱼塘的登录态：借它的凭证，省一次扫码
+_CRED_CANDIDATES = [
+    os.path.expanduser(r"~\.dsh\bili-duty\bili_credential.json"),
+]
+
+
+def _load_cookie():
+    """从鱼塘的凭证文件读 cookie。**读不到就空着**——公开接口不需要登录。"""
+    for p in _CRED_CANDIDATES:
+        try:
+            with open(p, encoding="utf-8") as f:
+                d = json.load(f)
+            # bilibili_api 的 Credential 结构
+            parts = []
+            for k in ("sessdata", "bili_jct", "buvid3", "dedeuserid", "ac_time_value"):
+                v = d.get(k)
+                if v:
+                    parts.append("%s=%s" % (
+                        {"sessdata": "SESSDATA", "bili_jct": "bili_jct",
+                         "buvid3": "buvid3", "dedeuserid": "DedeUserID",
+                         "ac_time_value": "ac_time_value"}[k], v))
+            if parts:
+                return "; ".join(parts)
+        except Exception:
+            continue
+    return ""
+
+
+def _mixin_key(img_key, sub_key):
+    raw = img_key + sub_key
+    return "".join(raw[i] for i in _MIXIN_TAB)[:32]
+
+
+def _wbi_sign(params, img_key, sub_key):
+    """给参数加 wts + w_rid。**返回新 dict，不改原对象。**"""
+    p = dict(params)
+    p["wts"] = int(time.time())
+    mk = _mixin_key(img_key, sub_key)
+    items = sorted(p.items())
+    # ⚠️ 值里的 `!'()*` 要剔除，否则签名对不上
+    query = urllib.parse.urlencode(
+        [(k, re.sub(r"[!'()*]", "", str(v))) for k, v in items])
+    p["w_rid"] = hashlib.md5((query + mk).encode("utf-8")).hexdigest()
+    return p
+
+
+@register
+class BiliSource(Source):
+    type_name = "bili"
+
+    def __init__(self, cfg, http=None, global_cfg=None):
+        # ⚠️ 子类重写了构造函数时，**必须把 global_cfg 传下去**——
+        # 2026-11-21 漏过这一行：基类加了参数，这里没加，
+        # 结果 B站源每次都 TypeError，被 fetch 的 try 吞成「某个源失败」，
+        # 验收只看「至少一个源成功」，一直没发现。
+        super().__init__(cfg, http=http, global_cfg=global_cfg)
+        # ⚠️ **B站 请求强制直连**（2026-11-24 修）。
+        # 代理是给 GitHub / arXiv 那些国外源用的；B站 是国内站，走代理反而更容易挂。
+        # 实测症状：`fetch.proxy=10808` 但 Clash 没开时，B站 源报
+        # `URLError(10061 拒绝连接)`，被 fetch 的 try 吞成一句「某个源失败」。
+        # 注意不能只传 `proxy=""` —— `Http` 内部会退回环境变量，这里要用 `direct=True`。
+        try:
+            from ..http import Http as _H
+            self._http = _H(timeout=float((self.global_cfg or {}).get("fetch", {}).get("timeout") or 25),
+                            user_agent=_UA, retries=1, direct=True)
+        except Exception:
+            pass   # 拿不到就沿用父类给的（至少不会更糟）
+        self.mode = (self.cfg.get("mode") or "search").lower()
+        self.keyword = self.cfg.get("keyword") or ""
+        self.mid = self.cfg.get("mid") or 0
+        self.order = self.cfg.get("order") or "pubdate"
+        self.days = int(self.cfg.get("days") or 7)
+        self.with_subtitle = bool(self.cfg.get("with_subtitle", True))
+        self.cookie = self.cfg.get("cookie") or _load_cookie()
+        # 一轮最多转几条：ASR 是重活（下载+解码+转写），别把整批抓取拖死
+        self._asr_left = int(((self.global_cfg or {}).get("asr") or {}).get("max_per_run") or 3)
+
+    # ── 底层请求 ──
+    def _headers(self):
+        h = {"User-Agent": _UA, "Referer": "https://www.bilibili.com/"}
+        if self.cookie:
+            h["Cookie"] = self.cookie
+        return h
+
+    def _api(self, url, params=None):
+        """调一个 B站 接口 → dict。**-412 必须抛出来，不能当成空结果。**"""
+        http = self._http
+        if http is None:
+            raise SourceError(self.name, "no http client")
+        if params:
+            url = url + ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
+        try:
+            data, _final = http.get_json(url, headers=self._headers())
+        except Exception as e:
+            raise SourceError(self.name, str(e))
+        code = data.get("code")
+        if code == -412:
+            raise SourceError(self.name, "风控 -412（请求太频繁）")
+        if code not in (0, None):
+            raise SourceError(self.name, "API code=%s msg=%s" % (code, data.get("message")))
+        return data.get("data") or {}
+
+    def _wbi_keys(self):
+        """拿 img_key / sub_key（wbi 签名的原料）。失败返回 (None, None)。
+
+        ⚠️ 2026-11-25 修：必须**绕过 `_api` 的 code 检查**。
+        cookie 一过期，nav 就返回 `-101 未登录`，而 `_api` 对非 0 code 一律抛异常，
+        异常又被这里吞掉 → keys 拿不到 → 不签名 → 抓取报 412/403。
+        实际上 nav 在**未登录时照样返回 `wbi_img`**，只要把它取出来就能签名。
+        """
+        http = self._http
+        if http is None:
+            return None, None
+        try:
+            data, _final = http.get_json(
+                "https://api.bilibili.com/x/web-interface/nav", headers=self._headers())
+            d = (data or {}).get("data") or {}
+            wbi = d.get("wbi_img") or {}
+            img = (wbi.get("img_url") or "").rsplit("/", 1)[-1].split(".")[0]
+            sub = (wbi.get("sub_url") or "").rsplit("/", 1)[-1].split(".")[0]
+            if img and sub:
+                return img, sub
+        except Exception:
+            pass
+        return None, None
+
+    # ── 业务 ──
+    def fetch(self):
+        if self.mode == "up":
+            return self._fetch_up()
+        return self._fetch_search()
+
+    def _fetch_search(self):
+        if not self.keyword:
+            raise SourceError(self.name, "mode=search 但没有配 keyword")
+        # 搜索接口不需要 wbi，但需要 UA/Referer
+        d = self._api("https://api.bilibili.com/x/web-interface/search/type",
+                      {"search_type": "video", "keyword": self.keyword,
+                       "order": self.order, "page": 1})
+        rows = d.get("result") or []
+        items = []
+        cutoff = time.time() - self.days * 86400
+        for r in rows:
+            ts = r.get("pubdate") or 0
+            if self.days and ts and ts < cutoff:
+                continue
+            # 标题里有 <em class="keyword"> 高亮标签，要去掉
+            title = re.sub(r"<[^>]+>", "", r.get("title") or "")
+            it = self._make_item(
+                bvid=r.get("bvid") or "",
+                title=title,
+                desc=r.get("description") or "",
+                author=r.get("author") or "",
+                ts=ts,
+                extra={"play": r.get("play"), "dur": r.get("duration")})
+            if it is not None:          # 数据不全的条目直接跳过（见 _make_item 的说明）
+                items.append(it)
+        return items
+
+    def _fetch_up(self):
+        if not self.mid:
+            raise SourceError(self.name, "mode=up 但没有配 mid")
+        # ⚠️ 2026-11-25 修：`/x/space/arc/search` 已被 B站 废弃
+        # （匿名报 -799 限流、带 cookie 报 HTTP 412）。必须走 wbi 签名版
+        # `/x/space/wbi/arc/search`；同时翻页取完整个投稿列表
+        # （「手动扒取」不设条数上限；days=0 时时间也不限）。
+        img, sub = self._wbi_keys()
+        items = []
+        cutoff = time.time() - self.days * 86400
+        pn = 1
+        while pn <= 50:
+            params = {"mid": self.mid, "ps": 20, "pn": pn, "order": "pubdate"}
+            if img and sub:
+                params = _wbi_sign(params, img, sub)
+            d = self._api("https://api.bilibili.com/x/space/wbi/arc/search", params)
+            vlist = (d.get("list") or {}).get("vlist") or []
+            if not vlist:
+                break
+            for v in vlist:
+                ts = v.get("created") or 0
+                if self.days and ts and ts < cutoff:
+                    continue
+                it = self._make_item(
+                    bvid=v.get("bvid") or "",
+                    title=v.get("title") or "",
+                    desc=v.get("description") or "",
+                    author=v.get("author") or "",
+                    ts=ts,
+                    extra={"play": v.get("play"), "length": v.get("length")})
+                if it is not None:      # 数据不全的跳过（见 _make_item 的说明）
+                    items.append(it)
+            page = d.get("page") or {}
+            total = page.get("count") or 0
+            if total and pn * 20 >= total:
+                break
+            pn += 1
+        return items
+
+    def _make_item(self, bvid, title, desc, author, ts, extra):
+        """构造一条 Item。**数据不全就返回 None，让调用方跳过。**
+
+        ⚠️ 为什么必须在这里挡（2026-11-25 体检）：
+        B站 API 偶尔会返回缺 `bvid` 或 `title` 的条目。原来无条件构造，后果是：
+
+          ① `bvid` 空 → `url` 空 → `Item.key` 退化成 `sha1(source + "|" + title)`
+          ② **如果 `title` 也空 → 同一源下所有这类条目算出同一个 key**
+          ③ 于是「好几条残缺数据」被去重成一条，而且账本里是空标题
+          ④ 判档还要为它花一次调用（空标题没意义）
+
+        判据：**没有 url 也没有标题的条目，不构成一条内容** —— 跳过比留着好。
+        """
+        bvid = (bvid or "").strip()
+        title = (title or "").strip()
+        if not bvid and not title:
+            return None                    # 两个都没有：不算一条内容
+        url = "https://www.bilibili.com/video/" + bvid if bvid else ""
+        summary = (desc or "")[:500]
+        # 取字幕：**判得准的关键**，但要多两次请求（详情 + 字幕），所以放开关后面
+        if self.with_subtitle and bvid:
+            sub = self._subtitle_text(bvid)
+            if not sub and self._asr_left > 0:
+                # 没有 AI 字幕 → ASR 兜底（`asr.enabled` 默认关，开了才走）
+                sub = self._asr_text(bvid)
+                if sub:
+                    self._asr_left -= 1
+            if sub:
+                summary = sub[:4000]
+        return Item(title=title, url=url, summary=summary,
+                    source=self.name, published=str(ts) if ts else "",
+                    extra=dict(extra or {}, bvid=bvid, author=author))
+
+    def _subtitle_text(self, bvid):
+        """取 AI 字幕。**拿不到就返回空串，不抛**——没字幕是常态，不是错误。"""
+        try:
+            d = self._api("https://api.bilibili.com/x/web-interface/view",
+                          {"bvid": bvid})
+            cid = d.get("cid")
+            if not cid:
+                return ""
+            img, sub = self._wbi_keys()
+            params = {"bvid": bvid, "cid": cid}
+            if img and sub:
+                params = _wbi_sign(params, img, sub)
+            sd = self._api("https://api.bilibili.com/x/player/wbi/v2", params)
+            subs = (sd.get("subtitle") or {}).get("subtitles") or []
+            if not subs:
+                return ""
+            # 优先中文
+            target = next((s for s in subs
+                           if "zh" in (s.get("lan") or "").lower()), subs[0])
+            sub_url = target.get("subtitle_url") or ""
+            if not sub_url:
+                return ""
+            if sub_url.startswith("//"):
+                sub_url = "https:" + sub_url
+            body, _ = self._http.get_json(sub_url, headers=self._headers())
+            texts = [it.get("content", "") for it in (body.get("body") or [])]
+            return "\n".join(t for t in texts if t)
+        except Exception:
+            return ""
+
+    def _asr_text(self, bvid):
+        """没有 AI 字幕时的转写兜底。**失败返回空串，不抛**——没装/没网都是常态。"""
+        try:
+            from ..asr import transcribe_bili
+            # transcribe_bili 现在返回 (text, err)，这里只要文本
+            _t, _e = transcribe_bili(bvid, self.global_cfg or {})
+            if _e:
+                print('[asr] 兜底转写失败：%s' % _e)
+            return _t
+        except Exception:
+            return ""
