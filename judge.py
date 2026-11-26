@@ -132,6 +132,25 @@ def _urlopen_hard(req, timeout):
     return box["data"]
 
 
+def _looks_chinese(text, threshold=0.3):
+    """粗判「这段是不是中文为主」（2026-11-29 加）。
+
+    为什么要它：`translate()` 的 prompt 是「把下面这段**外文**译成中文」——
+    输入如果本来就是中文，模型会**反向翻成英文**（实测确认：
+    「前阵子发现爱奇艺、网易云这些会员……」→ 被译成
+    "Recently I noticed that memberships for iQIYI, NetEase Cloud Music…"）。
+
+    判据用「CJK 字符占非空白字符的比例 > 0.3」——
+    中文文本里夹英文术语（API、Node、GitHub）很常见，比例依然会远高于 0.3；
+    而英文文本里即使有几个中文引号，也到不了这个比例。
+    """
+    t = "".join(str(text or "").split())
+    if not t:
+        return False
+    cjk = sum(1 for c in t if "\u4e00" <= c <= "\u9fff")
+    return cjk / len(t) > threshold
+
+
 class Judge:
     """判档器。**失败一律返回 None**——调用方按「没判出来」处理，不当成 1 档。"""
 
@@ -237,6 +256,13 @@ class Judge:
         src = str(text or "").strip()
         if not src:
             return ""
+        # **已经是中文就别翻**（2026-11-29 修）：
+        # prompt 写的是「把外文译成中文」，给中文输入时模型会**反向翻成英文** ——
+        # 实测：V2EX 的中文摘要被译成了英文，笔记里 `## 摘要` 是英文、
+        # `<details>` 里反倒是中文原文，完全颠倒。
+        # 摘要翻译要在「3 档」上做，而 3 档里中文源占相当比例，所以这不是边角情况。
+        if _looks_chinese(src):
+            return src
         url, default_model = self._endpoint()
         body = {
             "model": self.model or default_model,
