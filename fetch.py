@@ -40,26 +40,26 @@ def fetch_all(cfg, store, log=print, only=None, adhoc=None):
     if not todo:
         return 0, []
 
-    # 连续失败的源先冷却（2026-11-26）：`only` 非空 = 用户手动点名要抓，
-    # **这时候不拦** —— 他点「抓」就是想试，被冷却挡回去会更困惑。
-    cooled = []
+    # 连续失败 / 没到抓取间隔的源先跳过（2026-11-26）：`only` 非空 = 用户手动点名要抓，
+    # **这时候不拦** —— 他点「抓」就是想试，被挡回去会更困惑。
+    skips = []
     if not only:
-        todo, cooled = _cool_down(todo, store, cfg, log)
+        todo, skips = _cool_down(todo, store, cfg, log)
         if not todo:
-            log("[fetch] 所有源都在冷却期，这一轮不抓")
-            return 0, [{"source": n, "ok": False, "cooled": True,
-                        "reason": "连续失败 %d 次，冷却中" % s} for n, s in cooled]
+            log("[fetch] 所有源都在冷却期 / 没到抓取间隔，这一轮不抓")
+            return 0, [{"source": n, "ok": False, "cooled": True, "reason": r}
+                       for n, r in skips]
 
     rows, budget = _fetch_many(todo, cfg, log)
     # run id 和 `pipeline.run_once` 里的一致（同一秒生成的会相同，无妨）
     _run = time.strftime("%Y%m%d-%H%M%S")
     added, results = _ingest(store, rows, mq, log, run=_run)
 
-    # 冷却的源进 results（让界面能显示「这个源在冷却中」），但**不进 source_runs** ——
-    # 它这一轮根本没抓，记一条失败会让 fail_streak 继续涨、永远出不了冷却期。
-    for _n, _s in cooled:
-        results.append({"source": _n, "ok": False, "cooled": True,
-                        "reason": "连续失败 %d 次，冷却中（先不试，过几小时自动重试）" % _s})
+    # 跳过的源进 results（让界面能显示「这个源在冷却中 / 还没到间隔」），
+    # 但**不进 source_runs** —— 它这一轮根本没抓，记一条失败会让 fail_streak
+    # 继续涨、永远出不了冷却期。
+    for _n, _r in skips:
+        results.append({"source": _n, "ok": False, "cooled": True, "reason": _r})
 
     # 预算用完 / 有源没回来：把缺口记成「本轮跳过」，**不静默**
     done = {r["source"] for r in results}
@@ -205,18 +205,24 @@ def _fetch_many(todo, cfg, log=print):
 
 
 def _cool_down(todo, store, cfg, log=print):
-    """把「连续失败很多次、而且刚刚还在失败」的源从本轮跳过。返回 `(要抓的, [(名字, 失败次数)])`。
+    """这一轮该跳过哪些源。返回 `(要抓的, [(名字, 原因)])`。
 
-    **为什么需要**（2026-11-26 实测）：`B站·大肥鱼尾巴软乎乎` 的 quota 是 4999，
+    两种跳过原因：
+
+    **① 冷却**（2026-11-26）：`B站·大肥鱼尾巴软乎乎` 的 quota 是 4999，
     auto 每 16 分钟打一次 `/x/space/wbi/arc/search`，B站 连续回
     `code=-352 风控校验失败` / `HTTP 412`——**越撞越严，24 次一次没成**。
     V2EX 同理（49 次，被墙）。
 
+    **② 源级最小间隔**（2026-11-26）：给单个源配 `min_interval_minutes`，
+    它两次抓取之间至少隔这么久。**这是给「不适合高频」的源用的** ——
+    B站空间接口就是典型，光靠冷却只是「失败后停一会」，
+    而它根本不该每 16 分钟被撞一次。
+
     **为什么不是「停用」**：停用等于把「网络/风控问题」记成「这个源不好」，
     恢复后还得手动加回来（这个教训 2026-11-24 已经吃过）。
-    冷却只是「暂时别试」，过一段时间自动重试。
 
-    **为什么不写进 `source_runs`**：它这一轮**根本没抓**，记一条失败会让
+    **为什么跳过的源不写 `source_runs`**：它这一轮**根本没抓**，记一条失败会让
     `fail_streak` 继续涨 —— 那就永远出不了冷却期。所以它只进 `results`（给界面看），
     不进尝试记录。
     """
@@ -238,27 +244,42 @@ def _cool_down(todo, store, cfg, log=print):
     thr = int(_cfg_num("cooldown_after_fails", 6, float))
     hours = float(_cfg_num("cooldown_hours", 6, float))
     if thr <= 0 or hours <= 0:
-        return todo, []           # 用户显式设 0 = 关掉冷却，**尊重它**
+        thr, hours = 0, 0.0      # 关掉冷却，但**最小间隔仍然生效**
     try:
         stats = store.source_run_stats(days=3)
     except Exception:
         return todo, []          # 统计拿不到就照常抓，别因为冷却逻辑本身把抓取停了
     now = time.time()
-    keep, cooled = [], []
+    keep, skips = [], []
     for sc in todo:
         name = sc.get("name") or sc.get("type") or "?"
         st = stats.get(name) or {}
+
+        # ① 冷却
         streak = int(st.get("fail_streak") or 0)
-        last = int(st.get("last_fail_ts") or 0)
-        if streak >= thr and last and (now - last) < hours * 3600:
-            cooled.append((name, streak))
+        last_fail = int(st.get("last_fail_ts") or 0)
+        if thr > 0 and streak >= thr and last_fail and (now - last_fail) < hours * 3600:
+            skips.append((name, "连续失败 %d 次，冷却中（%.0f 小时内先不试）" % (streak, hours)))
             continue
+
+        # ② 源级最小间隔：`min_interval_minutes` 写在**源自己的配置**里
+        try:
+            mi = float(sc.get("min_interval_minutes") or 0)
+        except Exception:
+            mi = 0.0
+        if mi > 0:
+            last_ts = int(st.get("last_ts") or 0)
+            if last_ts and (now - last_ts) < mi * 60:
+                wait = int((mi * 60 - (now - last_ts)) / 60)
+                skips.append((name, "这个源每 %g 分钟才抓一次，还要等 %d 分钟"
+                                    % (mi, max(1, wait))))
+                continue
         keep.append(sc)
-    if cooled:
-        log("[fetch] %d 个源连续失败、先冷却 %.0f 小时不再试：%s"
-            % (len(cooled), hours,
-               "、".join("%s(%d次)" % (n, s) for n, s in cooled[:5])))
-    return keep, cooled
+
+    if skips:
+        log("[fetch] %d 个源本轮跳过：%s"
+            % (len(skips), "、".join("%s（%s）" % (n, r) for n, r in skips[:4])))
+    return keep, skips
 
 
 def _ingest(store, rows, mq, log=print, run=""):

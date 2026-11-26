@@ -363,8 +363,13 @@ class Store:
         for src, run, ts, ok in rows:
             d = out.setdefault(src, {"runs": set(), "fails": 0,
                                      "last_fail_ts": 0, "fail_streak": 0,
-                                     "_open": True})
+                                     # `last_ts` = 最后一次**尝试**（不管成功失败），
+                                     # 2026-11-26 加：给「源级最小抓取间隔」用 ——
+                                     # 光有 last_fail_ts 判断不出「多久没抓过」。
+                                     "last_ts": 0, "_open": True})
             d["runs"].add(run or ("t%d" % (int(ts or 0) // 60)))
+            if int(ts or 0) > int(d["last_ts"] or 0):
+                d["last_ts"] = int(ts or 0)
             if not ok:
                 d["fails"] += 1
                 if d["_open"]:
