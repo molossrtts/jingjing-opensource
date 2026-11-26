@@ -277,8 +277,19 @@ class Store:
             _db_error(e, 'trim_queue')
 
     def pending(self, limit=30):
+        """取待判档的条目。
+
+        ⚠️ **排除账本里已有的 key**（2026-11-29 加）。
+        正常情况下 `judge_pending` 判完会 `dequeue`，队列里不会留已判过的；
+        但 `dequeue` 一旦失败（DB 锁之类），那条就**留在队列里**，下一轮又被取走
+        **再判一次** —— 白花钱，而且（修好 ts 之前）会让它「从昨天跑到今天」。
+
+        这个 `NOT IN` 是防御：**队列和账本不一致时，以账本为准** ——
+        已经判出结论的内容不该再判。代价是一次带主键索引的子查询，几毫秒。
+        """
         cur = self._db.execute(
             "SELECT key,source,title,url,summary,published,extra FROM queue"
+            " WHERE key NOT IN (SELECT key FROM ledger)"
             " ORDER BY ts LIMIT ?", (int(limit),))
         out = []
         for r in cur.fetchall():
