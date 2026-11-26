@@ -376,6 +376,16 @@ def load(path=None):
     """读配置 → dict。缺失文件回退默认值；**文件在但读坏了一定先留证据**。"""
     cfg = _merge(DEFAULTS, _read_json(DEFAULT_FILE) or {})
     user = path or user_file()
+    # **显式传了 path 但文件不存在 → 直接报错**（2026-11-26 修）：
+    # 原来一律静默回退到默认配置，于是 `--config D:\不存在.json stats`
+    # 照样输出正常数据 —— **用户以为在用 A 配置、实际用的是 DEFAULTS**。
+    # 这和「降级悄悄换地方」是同一类问题：行为变了，但没有任何提示。
+    #
+    # 注意区分：**不传 path**（用默认位置）时文件不存在是**正常**的（首次运行），
+    # 那条路继续静默回退。只有「用户明确指名一个文件、而它不在」才是错误。
+    if path and not os.path.exists(user):
+        raise FileNotFoundError(
+            "配置文件不存在：%s（确认路径；想用默认配置就去掉 --config）" % user)
     raw = _read_json(user)
     if raw is None and os.path.exists(user):
         # 文件在、但解析不出来：**先备份一份再回退**。

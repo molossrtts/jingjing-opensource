@@ -191,7 +191,18 @@ def main(argv=None):
     if not getattr(a, "func", None):
         ap.print_help()
         return 2
-    return a.func(a) or 0
+    # **配置类错误给人话，别甩 traceback**（2026-11-26）：
+    # `--config` 指向不存在的文件时，`C.load()` 抛 FileNotFoundError。
+    # 原来一路冒到顶层，用户看到的是一屏 traceback，而且**退出码是 0**
+    # ——脚本调用方会以为成功了。
+    try:
+        return a.func(a) or 0
+    except FileNotFoundError as e:
+        print("[错误] %s" % e)
+        return 2
+    except OSError as e:
+        print("[错误] 读写失败：%s" % e)
+        return 2
 
 
 if __name__ == "__main__":
