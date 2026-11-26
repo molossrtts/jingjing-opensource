@@ -340,7 +340,13 @@ class Judge:
             return {"ok": False, "why": "no key"}
         if item is None:
             return {"ok": False, "why": "no item"}
-        self.last_title_zh = ""   # 每条开头清空，避免上一条的译文串过来
+        # ⚠️ **不要在这里清 `last_title_zh`**（2026-11-26 修）：
+        # 它原来写的是 `self.last_title_zh = ""`，理由是「避免上一条的译文串过来」——
+        # 但 `distill` **根本不用这个字段**（它只提炼 content）。
+        # 而 `judge_pending` 的流程是：judge() → 写笔记 → **distill()** → record()，
+        # 于是「写笔记时有值、记账时被清空」→ 笔记是中文标题、账本是空的。
+        # `judge()` 自己每条开头会清（judge.py 里另一处），
+        # 那边才是该清的地方 —— **清状态要清在「开始用它之前」，不是「用完它之后」。**
         url, default_model = self._endpoint()
         body = {
             "model": self.model or default_model,

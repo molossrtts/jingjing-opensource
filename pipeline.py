@@ -128,6 +128,14 @@ def judge_pending(cfg, store, log=print, limit=None, should_stop=None, run=""):
                   # 永远是 NULL，排行页就没数据可排。
                   extra=r.get("extra") or {})
         tier, why, cluster = j.judge(it)
+        # ⚠️ **立刻取出来存局部变量**（2026-11-26 修的真 bug）：
+        # `j.last_title_zh` 是**实例属性**，而下面 `j.distill()` 一开头就会把它清空
+        # （`judge.py` 里那句 `self.last_title_zh = ""`）。
+        # 后果：142 行写笔记时有值、205 行记账时已经变成空 ——
+        # **笔记里是中文标题，账本 `title_zh` 是 ''**，列表显示英文、笔记显示中文，
+        # 用户看到的就是「怎么还有英文标题」。
+        # 教训：**共享可变状态在一条长流程里会被中间调用踩掉，拿到就存下来。**
+        title_zh_now = getattr(j, "last_title_zh", "") or ""
         # ⚠️ **先写笔记再记账**：`record()` 要带上 note_path，
         # 否则「写过多少篇」永远统计不出来（2026-11-22 之前一直是空的）。
         # `_write_note` 内部有 try/except，写盘失败只会返回 ""，不会把这条弄丢。
@@ -140,7 +148,7 @@ def judge_pending(cfg, store, log=print, limit=None, should_stop=None, run=""):
             except Exception:
                 sum_zh = ""
         np = _write_note(cfg, it, tier, why, cluster,
-                         title_zh=getattr(j, "last_title_zh", "") or "",
+                         title_zh=title_zh_now,
                          summary_zh=sum_zh)
         if np:
             notes += 1
@@ -209,7 +217,7 @@ def judge_pending(cfg, store, log=print, limit=None, should_stop=None, run=""):
                      asr_error=asr_err,
                      # 判档那一次调用顺带让模型给了中文译名（2026-11-23），这里直接落库，
                      # **不再单独调一次翻译**——那要多花一倍的钱，而且慢。
-                     title_zh=getattr(j, "last_title_zh", "") or "")
+                     title_zh=title_zh_now)
         store.dequeue(r["key"])
         if tier:
             tiers[tier] = tiers.get(tier, 0) + 1
