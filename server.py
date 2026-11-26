@@ -310,6 +310,27 @@ def _scheme_exe(url):
         return ""
 
 
+# `/api/items` 返回的条目**统一字段集**（2026-11-26）。
+#
+# 起因：`store.recent()` 返回「账本项 + 队列项」混装 ——
+#   账本项 16 个字段（含 file_path / asr_* / title_zh / read / star）
+#   队列项  9 个字段（还没判，那些列不存在）
+# 于是 `/api/items` 的"字段并集"取决于当时队列里有没有待判条目，
+# 接口结构快照在「队列空 / 混装 / 全是账本」三种状态下会报不同的差异 ——
+# 今天因此误报三次，每次都要重建基线。
+#
+# 补齐的代价很小（每条多几个空字段），换来的是**稳定的返回结构**：
+# 前端不用判断字段在不在，快照也不会因为数据状态变化而误报。
+# `dict(_ITEM_FIELDS, **it)` 保证「有的值」不被默认值盖掉。
+_ITEM_FIELDS = {
+    "key": "", "kind": "", "title": "", "url": "", "source": "",
+    "tier": None, "why": "", "ts": 0, "note_path": "",
+    # 下面这几个只有账本项有（队列项还没走到那一步）
+    "file_path": "", "asr_chars": None, "asr_path": "", "asr_error": "",
+    "title_zh": "", "read": 0, "star": 0,
+}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "patrol/" + __version__
 
@@ -628,6 +649,17 @@ class Handler(BaseHTTPRequestHandler):
         store = Store(_db_path(cfg))
         try:
             items = store.recent(lim, days=days)
+            # **补齐字段**（2026-11-26）：`recent()` 返回的是「账本项 + 队列项」混装：
+            #   · 账本项 16 个字段（多 file_path / asr_* / title_zh / read / star）
+            #   · 队列项  9 个字段（还没判，那些列不存在）
+            # 后果有两个：
+            #   ① 前端要判断「这个字段有没有」，容易漏
+            #   ② **接口结构快照在「队列全空 / 混装 / 全是账本」三种状态下，
+            #      字段并集会变** —— 今天已经因为它在回归里误报三次，
+            #      每次都得重建基线，摩擦大于收益
+            # 统一补齐成同一套（缺的给空值），两种问题一起消掉。
+            # `dict(_DEFAULTS, **it)` 保证「有的值」不被默认值盖掉。
+            items = [dict(_ITEM_FIELDS, **(it or {})) for it in items]
             # 顺带把「全库未读/收藏」带回去（2026-11-23）：
             # 一次请求拿两样，前端不用再发一个。**这两个数是全库的、不受筛选影响**
             # —— 用户要知道的是「我一共还有多少没看」，不是「当前这屏有几条没看」。
