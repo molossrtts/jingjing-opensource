@@ -24,7 +24,10 @@ PROTOCOL = "2024-11-05"
 TOOLS = [
     {
         "name": "patrol_fetch",
-        "description": "抓取数据源放进队列（零成本，不花钱）。不带参数 = 抓所有启用源；带 up_mid 或 keyword = 临时抓指定的，不写进配置",
+        "description": ("抓取数据源放进队列（零成本，不花钱）。"
+                        "⚠️ **带 keyword / up_mid 只是「额外加一个临时源」，"
+                        "其它已配置的源照样会抓** —— 想只抓指定的那几个，"
+                        "用 `sources` 参数列源名，或者传 `only_adhoc: true`。"),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -36,6 +39,8 @@ TOOLS = [
                 "with_subtitle": {"type": "boolean", "description": "是否取字幕（慢、容易撞 B站 限流），默认 false"},
                 "sources": {"type": "array", "items": {"type": "string"},
                             "description": "只抓这些已配置的源（按源名）"},
+                "only_adhoc": {"type": "boolean",
+                               "description": "true = 只抓 keyword/up_mid 那个临时源，不碰已配置的源（默认 false）"},
             },
             "additionalProperties": False,
         },
@@ -123,10 +128,20 @@ def _call(name, args):
                         sp["keyword"] = str(kw)
                     adhoc = [sp]
                 only = args.get("sources") or None
+                # **只抓临时源**（2026-11-29 加）：`keyword`/`up_mid` 原来只是「额外加一个」，
+                # 于是 `patrol_fetch(keyword="Obsidian")` 会把 19 个常规源全跑一遍 ——
+                # 实测加了 48 条、其中只有 8 条是那个关键词的，而且耗时和流量都白花。
+                # 传 `only_adhoc: true` 就只在临时源上抓。
+                if args.get("only_adhoc") and adhoc:
+                    only = [adhoc[0]["name"]]
                 added, results = fetch_all(cfg, store, log=lambda m: None,
                                            only=only, adhoc=adhoc)
                 return {"added": added, "sources": results,
-                        "queue": store.queue_size(), "adhoc": adhoc or []}
+                        "queue": store.queue_size(), "adhoc": adhoc or [],
+                        # 让调用方一眼看出「这次到底跑了几类源」
+                        "scanned": {"configured": len([r for r in results
+                                                       if not str(r.get("source", "")).startswith(("抓·", "测试·"))]),
+                                    "adhoc": len(adhoc or [])}}
             finally:
                 store.close()
 
