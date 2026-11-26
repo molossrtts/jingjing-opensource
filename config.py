@@ -85,7 +85,11 @@ DEFAULTS = {
         # 所以靠「过点了 + 昨天那份还没写过」来判断，幂等）
         "report_hour": 7,
         "ledger": os.path.join(ROOT, "tmp", "patrol-ledger.jsonl"),
-        "queue": os.path.join(ROOT, "tmp", "patrol-queue.jsonl"),
+        # ⚠️ `queue` 路径 2026-11-26 删掉了：早期用 jsonl 文件存队列，后来改成 SQLite，
+        # 这个字段**没有任何代码读它**（代码里的 `stat["queue"]` 是**队列条数**，同名不同义）。
+        # 上一轮只删了用户 config.json 里的，**DEFAULTS 里这份没删** ——
+        # 于是任何一次 `save()`（写 `_merge(DEFAULTS, user)`）都会把它写回去。
+        # **这是回归检查抓到的**：`output.queue 没回来` 那一项变红。
     },
     "llm": {
         # **总体模型**：判档和对话默认都用它，界面上也只在对话框右下角选一次。
