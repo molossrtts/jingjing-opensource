@@ -154,7 +154,17 @@ def _fetch_many(todo, cfg, log=print):
     import queue as _q
     import threading
     out_q = _q.Queue()
-    sem = threading.Semaphore(max(1, min(8, len(todo))))
+    # 并发数（2026-11-26 改成可配置 + 默认 12）：
+    # 原来是硬编码 8 —— 20 个源要分 3 批，每批最坏 15×2=30 秒，3 批就 90 秒，
+    # 而整轮预算只有 60 秒 → **总有 8 个源排不上队**，报「超时未返回」。
+    # 12 个位 = 2 批，刚好装得下。
+    # 为什么不设更大：源是 20 个不同域名，12 并发不会有站被同时打太多次；
+    # 再高收益递减（瓶颈会变成 DNS / 代理）。
+    try:
+        _conc = int((cfg.get("fetch") or {}).get("concurrency") or 12)
+    except Exception:
+        _conc = 12
+    sem = threading.Semaphore(max(1, min(_conc, len(todo))))
 
     # ⚠️ **进度必须在这里设，不能放到收结果循环那里**（2026-11-23 踩）：
     # 下面这个 for 里 `sem.acquire()` 会排队（8 个并发位抓 21 个源），

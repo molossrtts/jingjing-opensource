@@ -109,6 +109,21 @@ class Http:
                 last = "HTTP %d: %s" % (e.code, url)
             except Exception as e:
                 last = "%r: %s" % (e, url)
+                # ⚠️ **代理失败就立刻降级直连**（2026-11-26 实测出来的）：
+                # 上面那个探测只检查「端口能不能连」，而 Clash **端口在监听、
+                # 转发是坏的**时探测照样通过 —— 于是所有请求都走坏代理、全部超时。
+                # 实测同一时刻：HN 直连 0.7 秒通、走代理 12 秒超时。
+                #
+                # 为什么立刻降级而不是等重试完：**代理坏了重试也没用**，
+                # 而重试一轮要 15 秒，两个源就能把 60 秒预算吃光。
+                # 降级后**不等 sleep，直接再来一次**——直连往往几百毫秒就通。
+                if self.proxy and attempt == 0:
+                    self.proxy_note = (
+                        "配置的代理 %s 请求失败（%s），已改直连重试"
+                        % (self.proxy, str(e)[:40]))
+                    self.proxy = ""
+                    self._opener = self._build_opener()
+                    continue
             if attempt < self.retries:
                 time.sleep(1.5 * (attempt + 1))
         raise RuntimeError(last or ("failed: " + url))
