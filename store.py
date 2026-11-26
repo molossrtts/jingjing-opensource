@@ -313,11 +313,30 @@ class Store:
             hot = None
             _db_error(e, 'record_hot')
         try:
+            # ⚠️ **重判时保留原来的 `ts`**（2026-11-29 修）。
+            #
+            # 原来是 `INSERT OR REPLACE`，主键 `key` 撞了就**整行替换**，
+            # 包括 `ts` —— 于是同一条被判第二次时，它会「从昨天跑到今天」。
+            # 实测代价：11-25 的日报写「判了 419 条」，而账本复算只有 415 条，
+            # 差的 4 条就是这么移走的（还有 1 个 2 档变 1 档、3 个 1 档消失的错觉）。
+            #
+            # 为什么会重判：`dequeue` 失败时那条留在队列里，下一轮又被拿走再判一次。
+            # `ts` 的语义是「这条是哪天进来的」，不该被「又判了一次」改写。
+            #
+            # 用 `ON CONFLICT(key) DO UPDATE`：**除 ts 外全部更新**
+            # （重判得到的新结论仍然覆盖旧的），但**时间线不动**。
             self._db.execute(
-                "INSERT OR REPLACE INTO ledger(key,ts,source,title,url,tier,why,note_path,"
+                "INSERT INTO ledger(key,ts,source,title,url,tier,why,note_path,"
                 "cluster,run,summary,hot,file_path,asr_chars,asr_path,title_zh,"
                 "asr_error)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(key) DO UPDATE SET"
+                "   source=excluded.source, title=excluded.title, url=excluded.url,"
+                "   tier=excluded.tier, why=excluded.why, note_path=excluded.note_path,"
+                "   cluster=excluded.cluster, run=excluded.run, summary=excluded.summary,"
+                "   hot=excluded.hot, file_path=excluded.file_path,"
+                "   asr_chars=excluded.asr_chars, asr_path=excluded.asr_path,"
+                "   title_zh=excluded.title_zh, asr_error=excluded.asr_error",
                 (item.key, int(time.time()), item.source, item.title[:300],
                  item.url, tier, (why or "")[:120], note_path, (cluster or "")[:40],
                  (run or "")[:32], (summary or item.summary or "")[:2000], hot,
