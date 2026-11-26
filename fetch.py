@@ -28,7 +28,7 @@ def fetch_all(cfg, store, log=print, only=None, adhoc=None):
     `adhoc`：临时源规格列表（不写进配置、只这一轮用），见 `_append_adhoc`。
     """
     mq = int(((cfg.get("limits") or {}).get("max_queue")) or 0)
-    sources = _build_source_list(cfg, log)
+    sources = _build_source_list(cfg, log, last_run=_pool_last_run(store))
     if adhoc:
         sources = _append_adhoc(sources, cfg, adhoc, log)
     if not sources:
@@ -351,7 +351,7 @@ def _ingest(store, rows, mq, log=print, run=""):
 
 
 
-def _build_source_list(cfg, log=print):
+def _build_source_list(cfg, log=print, last_run=None):
     """把配置里的源整理成「这一轮真要抓的列表」：去掉没填地址的，再按方向加搜索源。"""
     sources = [s for s in (cfg.get("sources") or []) if s.get("enabled", True)]
     # 刚加进来还没填的源（界面上的「空白 / 自己填」）不跑：
@@ -366,7 +366,7 @@ def _build_source_list(cfg, log=print):
 
     # 抓取方向：每个关键词再开一路搜索，用配置里**已有的 bili 搜索源**当模板。
     # 这样「加方向」不用改 bili.py，也不用用户另配一个源。
-    dirs = _resolve_directions(cfg)   # [(方向名, 搜索词)]：手选 + 池子补充
+    dirs = _resolve_directions(cfg, last_run)   # [(方向名, 搜索词)]：手选 + 池子补充（轮转）
     if not dirs or not sources:
         return sources
     tpl = next((s for s in sources
@@ -444,13 +444,38 @@ def _append_adhoc(sources, cfg, specs, log=print):
 
 
 #: 什么算「可以直接存下来的原文件」。网页 / JSON / XML 不算——存下来也没用。
-def _resolve_directions(cfg):
+def _pool_last_run(store):
+    """每个方向「上次跑是什么时候」→ `{方向名: ts}`（没跑过 = 0）。
+
+    2026-11-26 加：`_resolve_directions` 要靠它做轮转排序。
+    **从账本反推**，不另存状态 —— 账本本来就有 `方向·<name>` 的记录，
+    再存一份 `last_run` 迟早对不上（而且升级时要迁移）。
+    """
+    try:
+        rows = store._db.execute(
+            "SELECT source, MAX(ts) FROM ledger WHERE source LIKE '方向·%' "
+            "GROUP BY source").fetchall()
+    except Exception:
+        return {}
+    return {str(s).replace("方向·", "", 1): int(t or 0) for s, t in rows}
+
+
+def _resolve_directions(cfg, last_run=None):
     """本轮要抓的方向 → `[(方向名, 搜索词), ...]`。
 
     两个来源叠加：
     1. `fetch.directions` —— **用户手选的，永远跑**（名字就是搜索词）
     2. `fetch.direction_pool` 里 `level=main` 且没停用的 —— 按 `weight` 降序补，
        最多补 `auto_dirs_max` 个（`auto_dirs_pool` 关掉就退回老行为）
+
+    ⚠️ **排序还看「上次跑过没有」**（2026-11-26 修）：原来只按 `weight` 降序，
+    而 Python 排序是稳定的 —— **weight 相同的保持原顺序**，于是每轮取到的永远是
+    同样的前 N 个。实测 14 天里 13 个 main 方向只有 5 个跑过，
+    后面 8 个（命理易学/写作/语言传播/健身武术/地理科普/基层治理/哲学思想/AI 实操）
+    **一次都没轮到**。池子的意义是「多方向覆盖」，不是「固定前几个」。
+
+    现在排序键是 `(上次跑的 ts, -weight)` —— 从没跑过的 ts=0 排最前，
+    跑过的按时间升序（最久的在前），同时间再按 weight。**自然轮转**。
 
     **用池条目的 `keywords` 当搜索词、用 `name` 当账本上的方向名**：
     名字是「心理」「技术工具」这种大类，直接丢进搜索会搜出一堆杂的；
@@ -461,6 +486,7 @@ def _resolve_directions(cfg):
     用户手选的方向不受此限（手动永远优先）。
     """
     fc = cfg.get("fetch") or {}
+    last_run = last_run or {}
     out, seen = [], set()
     for x in (fc.get("directions") or []):
         v = str(x).strip()
@@ -476,7 +502,10 @@ def _resolve_directions(cfg):
     kper = max(1, int(fc.get("auto_dirs_keywords_per") or 1))
 
     pool = [d for d in (fc.get("direction_pool") or []) if isinstance(d, dict)]
-    pool.sort(key=lambda d: -int(d.get("weight") or 1))
+    pool.sort(key=lambda d: (
+        int(last_run.get(str(d.get("name") or "").strip(), 0) or 0),
+        -int(d.get("weight") or 1),
+    ))
 
     added = 0
     for d in pool:
