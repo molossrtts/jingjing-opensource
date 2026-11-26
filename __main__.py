@@ -85,6 +85,20 @@ def cmd_stats(a):
 def cmd_init(a):
     ok = C.ensure_user_file()
     print(("已生成：" if ok else "已存在，没动：") + C.USER_FILE)
+    if ok:
+        # **必须说清「不配就不写」**（2026-11-26）：
+        # `notes_root` 为空时 `_write_note` 直接返回空串、一个字都不写
+        # （有意为之：宁可报错，也不要把笔记丢进临时目录假装成功）。
+        # 但用户 init 完直接 `patrol run`，看到「判了 30 条 / 写了 0 篇」会以为坏了。
+        print()
+        print("⚠️ 还有一项必须配，否则**一条笔记都不会写**：")
+        print("     output.notes_root = 你的笔记目录")
+        print("   （没配时不会退到临时目录假装写成功——宁可什么都不写）")
+        print()
+        print("其它常用的：")
+        print("   · sources      加数据源（`patrol sources` 看支持的类型）")
+        print("   · judge        填 api key（或设环境变量）")
+        print("   · `patrol run` 跑一轮试试")
     return 0
 
 
