@@ -234,7 +234,6 @@ class Store:
             self._db.commit()
         except Exception as e:
             _db_error(e, 'mark_seen')
-        # 原来这里是 pass（静默丢数据）
 
     # ── 队列 ──
     def push(self, item, max_queue=0):
@@ -297,7 +296,6 @@ class Store:
             self._db.commit()
         except Exception as e:
             _db_error(e, 'dequeue')
-        # 原来这里是 pass（静默丢数据）
 
     def queue_size(self):
         return self._db.execute("SELECT COUNT(*) FROM queue").fetchone()[0]
