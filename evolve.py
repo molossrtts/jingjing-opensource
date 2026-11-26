@@ -133,6 +133,18 @@ def evolve_sources(cfg, store, log=print, days=14):
         tuned = int(sc.get("quota_tuned_at") or 0)
         cooled = (now - tuned) < cooldown_h * 3600 if tuned else False
 
+        # **超标回压**（2026-11-26）：`max_quota` 原来只限制「不再加成」，
+        # 所以把配置从 9999 改回 10 之后，已经涨到 4999 的源不会自己降下来
+        # —— 那个上限等于没有。这里做成**不受冷却限制**：它纠正的是
+        # 「配置改小了但结果没跟着变」，和产出率无关，没理由等 24 小时。
+        if q > max_q:
+            sc["quota"] = max_q
+            sc["quota_tuned_at"] = int(now)
+            changes.append({"name": nm, "from": "配额 %d" % q,
+                            "to": "配额 %d" % max_q,
+                            "why": "超过上限 %d" % max_q})
+            continue
+
         # ②（新增，2026-11-24）**连续抓取失败 → 报警，不淘汰**
         #
         # 为什么和 ① 分开：这两件事的处置正相反。
