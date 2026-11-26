@@ -72,28 +72,75 @@ def build_script(port=7712, delay_seconds=60, cwd=None, config=None):
     else:
         args = (args + port_part).strip()
     cwd = cwd or os.getcwd()
+
+    # **套一层 .bat**（2026-11-26 加）：
+    # 原来计划任务直接跑 `python -m patrol serve`，于是 **stdout/stderr 全部丢弃** ——
+    # 服务哪天静默退出，日志里一个字都查不到（2026-11-25 就这么踩过：
+    # 状态从 Running 变 Ready，不知道什么原因）。
+    #
+    # bat 做四件事：重定向到 `logs\patrol-serve.log`、记退出码、**无条件 `exit /b 1`**、
+    # 设 `PYTHONIOENCODING=utf-8`。
+    # 为什么必须非零退出：`RestartCount` **只对非零退出生效**，常驻服务正常退出时
+    # 返回码往往是 0，任务会认为「跑完了」，不会重启。
+    #
+    # 三个 bat 的坑（都踩过）：必须 **CRLF**（LF 会被 cmd 拒绝执行，LastTaskResult 255）；
+    # **不能写中文注释**（GBK 下变乱码命令，同样 255）；文件名和提示语保持 ASCII。
+    bat_path = os.path.join(cwd, "start-patrol-serve.bat")
+    bat_lines = [
+        "@echo off",
+        "setlocal",
+        "set PYTHONIOENCODING=utf-8",
+        # `%~dp0` = 这个 bat 自己所在目录。比写死绝对路径通用——bat 和
+        # `patrol.config.json` 本来就在同一个目录里。
+        "cd /d %~dp0",
+        "if not exist logs mkdir logs",
+        # 启动横幅：日志里能看出「这次是什么时候起的」。11-25 服务静默退出时，
+        # 只有「退出」那一行、没有「启动」，很难判断它到底起没起过。
+        "echo.>> logs\\patrol-serve.log",
+        "echo [%DATE% %TIME%] starting>> logs\\patrol-serve.log",
+        '"%s" %s >> logs\\patrol-serve.log 2>&1' % (exe, args),
+        # 先存到变量再记：直接写 `%ERRORLEVEL%` 在 echo 里会被重定向符号前的空格影响
+        "set RC=%ERRORLEVEL%",
+        "echo [%DATE% %TIME%] exited with code %RC%>> logs\\patrol-serve.log",
+        # **无条件非零**：`RestartCount` 只对非零退出生效，常驻服务正常退出时
+        # 返回码往往是 0，任务会认为「跑完了」，不会重启。
+        "exit /b 1",
+    ]
+    bat_text = "\r\n".join(bat_lines) + "\r\n"
+
     return "\n".join([
         "$ErrorActionPreference = 'Stop'",
-        # ⚠️ **先比对，别一上来就 -Force**（2026-11-22 用户要求）：
+        # ⚠️ **先比对，再写文件**（2026-11-26 调整顺序）：
+        # 原来把 `Set-Content` 放在比对之前，于是「重装自启」即使判定为
+        # 「任务已一致、跳过」，**bat 文件还是被覆盖了**。
+        # 虽然核心逻辑一样，但用户手改过的 bat（加了自己的日志路径之类）
+        # 会被无声还原。跳过就应该是**真的什么都不动**。
+        "$batPath = %s" % _ps_quote(bat_path),
+        # ⚠️ **别一上来就 -Force**（2026-11-22 用户要求）：
         # `Register-ScheduledTask -Force` 会**先停掉运行中的任务实例**，
         # 于是「重装自启」= 「把正在跑的服务杀掉」。用户点一次那个 bat，
         # 服务就没了，表现是「双击图标打不开」，排查了三轮才发现是这个。
-        # 现在：任务已存在且「可执行文件 + 参数」都对 → 什么都不做，直接退出。
-        "$want_exe = %s" % _ps_quote(exe),
-        "$want_arg = %s" % _ps_quote(args),
+        # 现在：任务已存在且「可执行文件」指向同一个 bat → 什么都不做，直接退出。
         "$old = Get-ScheduledTask -TaskName %s -ErrorAction SilentlyContinue" % _ps_quote(TASK_NAME),
         "if ($old -and $old.Actions.Count -gt 0"
-        " -and $old.Actions[0].Execute -eq $want_exe"
-        " -and $old.Actions[0].Arguments -eq $want_arg) {",
-        "  Write-Host '任务已存在且配置一致，跳过（不去动正在运行的服务）'",
+        " -and $old.Actions[0].Execute -eq $batPath) {",
+        "  Write-Host '任务已存在且指向同一个 bat，跳过（什么都不改）'",
         "  exit 0",
         "}",
-        "$act = New-ScheduledTaskAction -Execute %s -Argument %s -WorkingDirectory %s"
-        % (_ps_quote(exe), _ps_quote(args), _ps_quote(cwd)),
+        # 确实要装（或要更新）时才写 bat。
+        # 用 here-string + Set-Content -Encoding ascii：bat 必须纯 ASCII，
+        # 否则中文注释会被 GBK 拆成乱码命令（LastTaskResult 255）。
+        "$batText = @'",
+        bat_text.rstrip("\r\n"),
+        "'@",
+        "Set-Content -Path $batPath -Value $batText -Encoding ascii",
+        # **action 指向 bat**，不再直接跑 python —— 那一层就是日志
+        "$act = New-ScheduledTaskAction -Execute %s -WorkingDirectory %s"
+        % (_ps_quote(bat_path), _ps_quote(cwd)),
         "$trg = New-ScheduledTaskTrigger -AtLogOn",
         # 登录后等一会儿再起：网络/代理往往还没就绪，起太早第一轮必然全失败
         "$trg.Delay = 'PT%dS'" % max(0, int(delay_seconds)),
-        # 第二个触发器：每 5 分钟自愈一次。`--ensure` 语义保证它不会重复起服务。
+        # 第二个触发器：每 5 分钟自愈一次。
         "$trg2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1)"
         " -RepetitionInterval (New-TimeSpan -Minutes 5)",
         "$set = New-ScheduledTaskSettingsSet -RestartCount 3"
