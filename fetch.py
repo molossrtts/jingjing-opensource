@@ -40,10 +40,26 @@ def fetch_all(cfg, store, log=print, only=None, adhoc=None):
     if not todo:
         return 0, []
 
+    # 连续失败的源先冷却（2026-11-26）：`only` 非空 = 用户手动点名要抓，
+    # **这时候不拦** —— 他点「抓」就是想试，被冷却挡回去会更困惑。
+    cooled = []
+    if not only:
+        todo, cooled = _cool_down(todo, store, cfg, log)
+        if not todo:
+            log("[fetch] 所有源都在冷却期，这一轮不抓")
+            return 0, [{"source": n, "ok": False, "cooled": True,
+                        "reason": "连续失败 %d 次，冷却中" % s} for n, s in cooled]
+
     rows, budget = _fetch_many(todo, cfg, log)
     # run id 和 `pipeline.run_once` 里的一致（同一秒生成的会相同，无妨）
     _run = time.strftime("%Y%m%d-%H%M%S")
     added, results = _ingest(store, rows, mq, log, run=_run)
+
+    # 冷却的源进 results（让界面能显示「这个源在冷却中」），但**不进 source_runs** ——
+    # 它这一轮根本没抓，记一条失败会让 fail_streak 继续涨、永远出不了冷却期。
+    for _n, _s in cooled:
+        results.append({"source": _n, "ok": False, "cooled": True,
+                        "reason": "连续失败 %d 次，冷却中（先不试，过几小时自动重试）" % _s})
 
     # 预算用完 / 有源没回来：把缺口记成「本轮跳过」，**不静默**
     done = {r["source"] for r in results}
@@ -64,14 +80,19 @@ def fetch_all(cfg, store, log=print, only=None, adhoc=None):
     # 于是几个源的 DNS 卡住、占满并发位，整轮一条都抓不到，**但程序不报错**。
     # 只在「成功 0 个」时提示：失败一两个是正常的源失效，不该每次都弹。
     if results and not any(r.get("ok") for r in results):
+        # ⚠️ 冷却中的源不算「真失败」（它这一轮压根没抓）——否则会误报
+        # 「全都失败了，是不是代理没开」。
+        _real = [r for r in results if not r.get("cooled")]
+        if not _real:
+            return added, results          # 全在冷却，没什么可报的
         pc = ((cfg.get("fetch") or {}).get("proxy") or "").strip()
         if not pc:
             log("[fetch] ⚠️ 这一轮 %d 个源全部失败。`fetch.proxy` 现在是空的（直连）——"
                 "如果这台机器访问外网要走代理，填上它再试"
-                "（设置 → 抓取方向 → 代理，例如 http://127.0.0.1:10808）。" % len(results))
+                "（设置 → 抓取方向 → 代理，例如 http://127.0.0.1:10808）。" % len(_real))
         else:
             log("[fetch] ⚠️ 这一轮 %d 个源全部失败。代理已配 %s，先确认它还在跑。"
-                % (len(results), pc))
+                % (len(_real), pc))
     return added, results
 
 
@@ -181,6 +202,63 @@ def _fetch_many(todo, cfg, log=print):
                             "超时未返回（整轮 %d 秒预算用完）" % int(budget)))
     return got, budget
 
+
+
+def _cool_down(todo, store, cfg, log=print):
+    """把「连续失败很多次、而且刚刚还在失败」的源从本轮跳过。返回 `(要抓的, [(名字, 失败次数)])`。
+
+    **为什么需要**（2026-11-26 实测）：`B站·大肥鱼尾巴软乎乎` 的 quota 是 4999，
+    auto 每 16 分钟打一次 `/x/space/wbi/arc/search`，B站 连续回
+    `code=-352 风控校验失败` / `HTTP 412`——**越撞越严，24 次一次没成**。
+    V2EX 同理（49 次，被墙）。
+
+    **为什么不是「停用」**：停用等于把「网络/风控问题」记成「这个源不好」，
+    恢复后还得手动加回来（这个教训 2026-11-24 已经吃过）。
+    冷却只是「暂时别试」，过一段时间自动重试。
+
+    **为什么不写进 `source_runs`**：它这一轮**根本没抓**，记一条失败会让
+    `fail_streak` 继续涨 —— 那就永远出不了冷却期。所以它只进 `results`（给界面看），
+    不进尝试记录。
+    """
+    fs = cfg.get("fetch") or {}
+
+    # ⚠️ **不能写 `x or 默认值`**（2026-11-26 自己的测试抓出来的）：
+    # `int(fs.get("cooldown_after_fails") or 6)` 在用户把值设成 **0** 时会变成 6 ——
+    # 因为 `0 or 6` 等于 6，于是「设 0 关掉冷却」静默失效，而 `thr <= 0` 那条判断
+    # 永远不成立。要区分「没配」（None / 空串）和「配了 0」。
+    def _cfg_num(key, dflt, cast):
+        v = fs.get(key)
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return dflt
+        try:
+            return cast(v)
+        except Exception:
+            return dflt
+
+    thr = int(_cfg_num("cooldown_after_fails", 6, float))
+    hours = float(_cfg_num("cooldown_hours", 6, float))
+    if thr <= 0 or hours <= 0:
+        return todo, []           # 用户显式设 0 = 关掉冷却，**尊重它**
+    try:
+        stats = store.source_run_stats(days=3)
+    except Exception:
+        return todo, []          # 统计拿不到就照常抓，别因为冷却逻辑本身把抓取停了
+    now = time.time()
+    keep, cooled = [], []
+    for sc in todo:
+        name = sc.get("name") or sc.get("type") or "?"
+        st = stats.get(name) or {}
+        streak = int(st.get("fail_streak") or 0)
+        last = int(st.get("last_fail_ts") or 0)
+        if streak >= thr and last and (now - last) < hours * 3600:
+            cooled.append((name, streak))
+            continue
+        keep.append(sc)
+    if cooled:
+        log("[fetch] %d 个源连续失败、先冷却 %.0f 小时不再试：%s"
+            % (len(cooled), hours,
+               "、".join("%s(%d次)" % (n, s) for n, s in cooled[:5])))
+    return keep, cooled
 
 
 def _ingest(store, rows, mq, log=print, run=""):
