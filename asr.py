@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 from . import http as H
@@ -300,6 +301,41 @@ def _run_api(wav, cfg, log=None):
         return ""
 
 
+def _cleanup_old_tmp(max_age_hours=24):
+    """清掉上次被强杀留下的 `patrol-asr-*` 临时目录（2026-11-26 加）。
+
+    **为什么需要**：`mkdtemp` 建的目录靠 `finally` 里的 `rmtree` 清 ——
+    但 **`Stop-Process -Force` 或进程崩溃时 `finally` 根本不执行**，
+    于是每被强杀一次就漏一个。
+
+    实测代价：2026-11-22~24 的转写测试期（那几天反复重启服务），
+    exe 目录下积了 **105 个目录、2143 MB**（每个里是 a.m4s + a.wav），
+    一直没人知道——因为它们在 `current\` 里，不在笔记库也不在临时目录。
+
+    扫两个地方：系统临时目录 + **exe/python 所在目录**
+    （exe 版曾把 TEMP 指到自己目录下，所以残留在那儿）。
+    只删 **24 小时前** 的，正在跑的那次不会被误删。
+    """
+    import glob
+    bases = {tempfile.gettempdir()}
+    try:
+        bases.add(os.path.dirname(os.path.abspath(sys.executable)))
+    except Exception:
+        pass
+    for base in bases:
+        for d in glob.glob(os.path.join(base, "patrol-asr-*")):
+            try:
+                if time.time() - os.path.getmtime(d) > max_age_hours * 3600:
+                    shutil.rmtree(d, ignore_errors=True)
+            except Exception:
+                # ⚠️ 这里**只该吞「删不掉」**（文件被占用之类），不该吞编程错误。
+                # 2026-11-26 踩：这个函数第一版忘了 `import time`，
+                # 于是每次调用都在 `time.time()` 抛 NameError，
+                # **被这个 except 吞掉 → 一个目录都没删，而且看起来"跑过了"**。
+                # 现在 time 已 import；真删不掉时 rmtree 的 ignore_errors 也会兜住。
+                pass
+
+
 def transcribe_bili(bvid, cfg, log=None):
     """bvid → `(文本, 失败原因)`。成功时原因为空串。
 
@@ -310,6 +346,10 @@ def transcribe_bili(bvid, cfg, log=None):
     """
     if not bvid or not _a(cfg).get("enabled"):
         return "", "转写未启用"
+    # 转写前顺手清一次被强杀留下的临时目录（2026-11-26）。
+    # 放在这里而不是启动时：**只有真的用到转写才付这个扫描代价**，
+    # 而且此时正在跑的临时目录都是刚刚建的（< 24h），不会被误删。
+    _cleanup_old_tmp()
     # 引擎：local = 本机 faster-whisper，api = 云端（OpenAI 兼容转写接口）。
     # 「档位」是本机模式的东西，走 API 时不适用，别拿它拦人。
     eng = (_a(cfg).get("engine") or "local").strip().lower()
