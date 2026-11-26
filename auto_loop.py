@@ -26,6 +26,7 @@ def _auto_loop(stop):
     超额（今天跑满 max_per_day）就等，不重置计数——重置等于没有上限。
     """
     last = 0.0
+    _loaded_last = False        # `last` 是否已从状态文件恢复过（见下面的说明）
     while not stop.is_set():
         try:
             cfg = C.load()
@@ -33,6 +34,16 @@ def _auto_loop(stop):
             if not a.get("enabled"):
                 stop.wait(15)
                 continue
+            # **重启后要从状态文件恢复 `last`**（2026-11-26 修的真 bug）：
+            # 原来 `last` 是纯内存变量，重启后归 0 —— 而 `time.time() - 0` 是个巨大的数，
+            # 「还没到间隔」永远为假 → **每次重启都立刻跑一轮**。
+            # 后果很实在：一天重启 20 多次的话，40 次的日额度会被吃掉一半。
+            # 2026-11-26 实测就是 40 次在 5.7 小时内跑完（每 8.5 分钟一次，配置是 15 分钟），
+            # 导致早上 5:42 就用光额度、整个白天 auto 不动。
+            # 状态文件里本来就有 `last` 字段，只是从来没人读它。
+            if not _loaded_last:
+                _loaded_last = True
+                last = float(_auto_read_state(cfg).get("last") or 0)
             # 时间窗：不在时段内就等着，**但别把它算成一轮**（不计入 max_per_day）
             if not _in_window(a):
                 stop.wait(60)
