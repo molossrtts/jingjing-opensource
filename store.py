@@ -309,7 +309,15 @@ class Store:
             _db_error(e, 'dequeue')
 
     def queue_size(self):
-        return self._db.execute("SELECT COUNT(*) FROM queue").fetchone()[0]
+        """队列里**真正待判**的条数（2026-11-29 改）。
+
+        排除账本里已有的 key —— 和 `pending()` 用同一个口径。
+        否则 `dequeue` 失败留下的残留在队列里，会让界面显示的数字虚高，
+        而 `pending()` 又不会去判它们：**用户看到「队列 121 条」，实际可判的更少**。
+        """
+        return self._db.execute(
+            "SELECT COUNT(*) FROM queue"
+            " WHERE key NOT IN (SELECT key FROM ledger)").fetchone()[0]
 
     # ── 账本 ──
     def record(self, item, tier, why, note_path="", cluster="", run="", summary="",
