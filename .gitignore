@@ -13,3 +13,17 @@ _bak-归档/
 .idea/
 Thumbs.db
 desktop.ini
+
+# 运行时产物（2026-11-27 加，为开源）
+#
+# 这些是**跑起来才会生成**的东西，不该进仓库：
+# 别人 clone 后一跑 `fetch`，`tmp/patrol.db` 就出现在仓库目录里了 ——
+# 没有这条 ignore，很容易连库一起提交（里面是别人的真实内容）。
+tmp/
+*.db
+*.db-wal
+*.db-shm
+*.jsonl
+logs/
+*.log
+
