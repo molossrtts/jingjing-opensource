@@ -20,12 +20,21 @@ import time
 if getattr(sys, "frozen", False):
     ROOT = os.path.dirname(os.path.abspath(sys.executable))   # exe 所在目录
     HERE = getattr(sys, "_MEIPASS", ROOT)                     # 打进包里的资源
+    PKG_PARENT = ROOT                                         # exe：配置和它并排
 else:
     HERE = os.path.dirname(os.path.abspath(__file__))
     ROOT = os.path.dirname(os.path.dirname(HERE))          # tools/patrol → 工作区
+    # **配置和包并排**（2026-11-27 修，为开源）
+    #
+    # 原来 `USER_FILE` 写的是 `ROOT/tools/patrol.config.json` —— 它假设了
+    # `<workspace>/tools/patrol/` 这个目录结构。而 `git clone` 下来通常是
+    # `<任意>/patrol/`，于是推导出的 ROOT 是「clone 目录的父目录」，
+    # 配置就被写到了 `<clone 的父>/tools/patrol.config.json` —— 一个不存在的地方。
+    #
+    # 改成只用「包的父目录」：不管上层叫什么，配置都和包放在一起。
+    PKG_PARENT = os.path.dirname(HERE)
 DEFAULT_FILE = os.path.join(HERE, "default.config.json")
-USER_FILE = (os.path.join(ROOT, "patrol.config.json") if getattr(sys, "frozen", False)
-             else os.path.join(ROOT, "tools", "patrol.config.json"))
+USER_FILE = os.path.join(PKG_PARENT, "patrol.config.json")
 
 DEFAULTS = {
     "sources": [],
@@ -460,23 +469,17 @@ def ensure_user_file():
     """首次运行时把一份带注释的示例写出来，方便用户照着加源。"""
     if os.path.exists(USER_FILE):
         return False
+    # **示例的 sources 直接取 `default.config.json`**（2026-11-27 修）
+    #
+    # 原来硬编码 2 个（GitHub Trending + 少数派 quota=1）。而 `save()` 写的是
+    # `_merge(DEFAULTS, sample)` —— **`DEFAULTS["sources"]` 是 `[]`**，
+    # 所以 user 文件里会落一个 `"sources": [...]`；一轮 `load()` 之后
+    # **user 的数组把 default 的 7 个整体覆盖掉** → 用户 init 完反而从 7 个降到 2 个。
+    #
+    # 更糟的是那 2 个里有一个（GitHub Trending）当前是**被自动停用**的状态。
+    _dflt = _read_json(DEFAULT_FILE) or {}
     sample = {
-        "sources": [
-            {
-                "name": "GitHub Trending",
-                "type": "html",
-                "url": "https://github.com/trending",
-                "quota": 3,
-                "enabled": True,
-            },
-            {
-                "name": "少数派",
-                "type": "rss",
-                "url": "https://sspai.com/feed",
-                "quota": 1,
-                "enabled": True,
-            },
-        ],
+        "sources": _dflt.get("sources") or [],
         "output": {"notes_root": ""},
     }
     return save(sample)
