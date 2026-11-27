@@ -3583,7 +3583,13 @@ document.addEventListener("click", async (e) => {
                         {label: "找打开方式"});
     if (o && o.ok && o.url) { window.location.href = o.url; return; }
   } catch (_) { /* 忽略，走下一条 */ }
-  say("打不开：" + ((d && d.error) || "没有可用的阅览器"), "err");
+  // **都打不开 → 直接用内置预览**（2026-11-27 加，为开源）。
+  //
+  // 原来这里只有一句 `say("打不开：...")`，用户点完什么也看不到。
+  // 而「没装 Obsidian / 没配 viewers」的人，**预览是唯一能看内容的路**——
+  // 不该只给他一个错误提示。有外部程序时仍然是外部程序优先（上面两条先试）。
+  say("没有可用的外部程序，用内置预览打开", "ok");
+  openFilePreview(path);
 });
 if ($("btn-file-close")) $("btn-file-close").onclick = () => { $("modal-file").hidden = true; };
 // 「打开」先走服务端 `/api/open`（直接拉起，无浏览器确认框）；
