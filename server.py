@@ -1398,7 +1398,31 @@ def serve(port=DEFAULT_PORT, host="127.0.0.1"):
             except Exception:
                 pass
         return 1
-    httpd = ThreadingHTTPServer((host, int(port)), Handler)
+    class _QuietServer(ThreadingHTTPServer):
+        """**客户端断开不该打成故障**（2026-11-27）。
+
+        `socketserver` 的默认 `handle_error` 会打完整 traceback。而浏览器刷新 / 关标签页 /
+        网络中断时，`wfile.write` 抛 `ConnectionAbortedError`（WinError 10053）是**常态**：
+
+        日志实测看到的是两层 traceback ——
+          ① 处理请求时写响应失败
+          ② `do_GET` 的 except 想再写一个 500，又失败
+        然后 `socketserver` 把这一串打成「Exception occurred during processing of request」。
+
+        **这在日志里长得和真故障一模一样**，会把真问题淹掉。
+
+        只吞「对端走了」这一类；其它异常照旧往上抛（不能把真故障也吞了）。
+        """
+
+        def handle_error(self, request, client_address):
+            et = sys.exc_info()[0]
+            if et and issubclass(et, (ConnectionAbortedError,
+                                      ConnectionResetError,
+                                      BrokenPipeError)):
+                return          # 对端已经走了，没有「响应」可言
+            super().handle_error(request, client_address)
+
+    httpd = _QuietServer((host, int(port)), Handler)
     stop = threading.Event()
     threading.Thread(target=_auto_loop, args=(stop,), daemon=True).start()
     # pythonw.exe 下 sys.stderr 是 None，直接 .write 会 AttributeError 崩掉整个服务。
