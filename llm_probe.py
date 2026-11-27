@@ -255,7 +255,7 @@ def _usage_recent(limit=20):
     没有记录就返回 None —— 前端据此退回「按配置估算」，并且要在界面上说清
     这一行是实测还是估算，别让用户以为从来没跑过也花了这么多钱。
     """
-    p = os.path.join(C.ROOT, "tmp", "judge-usage.jsonl")
+    p = os.path.join(C.PKG_PARENT, "tmp", "judge-usage.jsonl")
     try:
         with open(p, encoding="utf-8") as f:
             lines = f.readlines()[-int(limit):]

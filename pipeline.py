@@ -57,7 +57,7 @@ def _log_usage(cfg, usage, items):
         "model": ((cfg.get("llm") or {}).get("model") or "deepseek-chat"),
     }
     try:
-        p = os.path.join(C.ROOT, "tmp", "judge-usage.jsonl")
+        p = os.path.join(C.PKG_PARENT, "tmp", "judge-usage.jsonl")
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
