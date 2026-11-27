@@ -80,8 +80,9 @@ def _web_stamp():
     定时问一句「服务端的前端文件变了没」，变了就提示刷新。
     """
     try:
-        # ⚠️ 用 `_WEB_DIR` 不是 `C.ROOT`——`ROOT` 指工作区（tools/），
-        # web 目录是包内的（打包后在 _MEIPASS 里）。用错会静默返回 0。
+        # ⚠️ 用 `_WEB_DIR` 不是 `C.ROOT`——web 目录在**包内**（`<包>/web/`），
+        # 打包后在 `_MEIPASS` 里；而 `ROOT` 是「工作区」（源码版 = 包父目录的父目录，
+        # exe 版 = exe 所在目录），两者不是一回事。用错会静默返回 0。
         return int(os.path.getmtime(os.path.join(_WEB_DIR, "index.html")))
     except Exception:
         return 0

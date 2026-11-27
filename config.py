@@ -33,6 +33,9 @@ else:
     #
     # 改成只用「包的父目录」：不管上层叫什么，配置都和包放在一起。
     PKG_PARENT = os.path.dirname(HERE)
+# ⚠️ **`ROOT` 现在没有消费方了**（2026-11-27）：配置、ledger、db、judge-usage
+#    全部改用 `PKG_PARENT`。它只在 exe 分支里作为 `HERE` 的兜底值有意义。
+#    别再拿它拼路径 —— 想找「和包放在一起的东西」用 `PKG_PARENT`。
 DEFAULT_FILE = os.path.join(HERE, "default.config.json")
 USER_FILE = os.path.join(PKG_PARENT, "patrol.config.json")
 

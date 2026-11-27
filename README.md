@@ -71,6 +71,14 @@ schtasks /Create /TN "PatrolServe" /SC DAILY /MO 1 /RI 240 /DU 24:00 `
   /TR "python -m patrol --config <配置绝对路径> serve --port 7712"
 ```
 
+不想手敲的话，CLI 里有安装命令：
+
+```powershell
+python -m patrol autostart install     # 装开机自启（内部就是上面的 schtasks，加了日志包装）
+python -m patrol autostart status      # 看装没装、上次跑成什么样
+python -m patrol autostart print       # 只打印将要做的事，不执行
+```
+
 ---
 
 ## 加数据源：改配置，不改代码
