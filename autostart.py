@@ -94,14 +94,28 @@ def build_script(port=7712, delay_seconds=60, cwd=None, config=None):
         # `patrol.config.json` 本来就在同一个目录里。
         "cd /d %~dp0",
         "if not exist logs mkdir logs",
+        # **locale 无关的时间戳**（2026-11-27）：`%DATE% %TIME%` 跟控制台区域走，
+        # 中文系统上日志会写成 `[2026/11/27 ???? 20:53:28.91]`，时间不可读。
+        # 多一次 powershell.exe 调用（~0.5 秒），换一个能读的日志。
+        "\"%SYSTEMROOT%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" "
+        "-NoProfile -Command \"Get-Date -Format 'yyyy-MM-dd HH:mm:ss'\" "
+        "> \"%TEMP%\\patrol-now.txt\"",
+        "set /p NOW=<\"%TEMP%\\patrol-now.txt\"",
+        "del \"%TEMP%\\patrol-now.txt\" >nul 2>&1",
         # 启动横幅：日志里能看出「这次是什么时候起的」。11-25 服务静默退出时，
         # 只有「退出」那一行、没有「启动」，很难判断它到底起没起过。
         "echo.>> logs\\patrol-serve.log",
-        "echo [%DATE% %TIME%] starting>> logs\\patrol-serve.log",
+        "echo [%NOW%] starting>> logs\\patrol-serve.log",
         '"%s" %s >> logs\\patrol-serve.log 2>&1' % (exe, args),
         # 先存到变量再记：直接写 `%ERRORLEVEL%` 在 echo 里会被重定向符号前的空格影响
         "set RC=%ERRORLEVEL%",
-        "echo [%DATE% %TIME%] exited with code %RC%>> logs\\patrol-serve.log",
+        # 退出时间再取一次（服务可能跑了几小时/几天）
+        "\"%SYSTEMROOT%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" "
+        "-NoProfile -Command \"Get-Date -Format 'yyyy-MM-dd HH:mm:ss'\" "
+        "> \"%TEMP%\\patrol-now.txt\"",
+        "set /p NOW=<\"%TEMP%\\patrol-now.txt\"",
+        "del \"%TEMP%\\patrol-now.txt\" >nul 2>&1",
+        "echo [%NOW%] exited with code %RC%>> logs\\patrol-serve.log",
         # **无条件非零**：`RestartCount` 只对非零退出生效，常驻服务正常退出时
         # 返回码往往是 0，任务会认为「跑完了」，不会重启。
         "exit /b 1",
