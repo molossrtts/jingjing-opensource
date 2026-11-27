@@ -61,6 +61,20 @@ def cmd_judge(a):
         stat = judge_pending(cfg, store, log=_log, limit=a.limit)
         stat["queue"] = store.queue_size()
         print(json.dumps(stat, ensure_ascii=False, indent=2))
+        # **没 key 时告诉用户怎么配**（2026-11-27，为开源）：
+        # `judge_pending` 已经说了「跳过（队列保留）」和 `reason: "no key"`，
+        # 但新用户不知道 key 该填哪、或者能不能用本地模型。
+        # 这条只在 CLI 打（`auto` 循环不走这里，不会刷日志）。
+        if stat.get("reason") == "no key":
+            # **走 stderr**：stdout 必须保持「纯 JSON 可解析」——
+            # 往 stdout 里混说明文字，`json.load(sys.stdout)` 会直接崩。
+            # 顺带也让顺序对了（和上面 `[judge] ...` 同一路输出）。
+            _log("")
+            _log("怎么办（三选一）：")
+            _log("  ① 配置里填 judge.api_key")
+            _log("  ② 设环境变量 DEEPSEEK_API_KEY（或 OPENAI_API_KEY / ZHIPU_API_KEY）")
+            _log("  ③ 用本地模型：judge.api 设 ollama（不需要 key，")
+            _log("     或 judge.base_url 填你的 OpenAI 兼容端点）")
     finally:
         store.close()
     return 0
