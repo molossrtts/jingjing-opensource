@@ -6,7 +6,7 @@ release.ps1 —— 千里目（Patrol）一条命令发版
 
 顺序固定，任一步失败立刻停（不会带着脏状态往下走）：
 
-  1. 读内核版本（唯一真源：tools\patrol\__init__.py，不在这边另存一份）
+  1. 读内核版本（唯一真源：patrol\__init__.py，不在这边另存一份）
   2. （可选 -Bump）改内核版本号，先备份 .py
   3. 检查打包工程 git 是否干净（tag 必须打在干净的树上）
   4. PyInstaller 打包 → dist\Patrol\
@@ -42,7 +42,7 @@ $ErrorActionPreference = "Stop"
 $Root = $PSScriptRoot
 
 # 内核源码在主区（唯一真源）。换机器发版时改这里，或传 -KernelPath。
-$DefaultKernel = "C:\Users\Administrator\Documents\deepseek-harness\default-workspace\tools\patrol"
+$DefaultKernel = "D:\Code\src\patrol"
 if (-not $KernelPath) { $KernelPath = $DefaultKernel }
 $ToolsPath = Split-Path -Parent $KernelPath
 $KernelInit = Join-Path $KernelPath "__init__.py"
@@ -106,7 +106,7 @@ if ($Bump) {
     $newVer = "$maj.$min.$pat"
     # 备份位置改到打包工程的 .tmp\（2026-11-26）：
     # 以前直接把 .bak 写在主区内核源码目录里，每发一版留一个 __init__.py.bak-*-bump，
-    # 一个下午能留几十个，把 tools\patrol\ 堆得很乱（2026-11-26 一次清了 103 个）。
+    # 一个下午能留几十个，把 patrol\ 堆得很乱（2026-11-26 一次清了 103 个）。
     # 主区现在有 git 了（能 diff 能回滚），这份备份只剩「bump 失败时退回原版本」一个用途，
     # 放工程目录就够，不该污染内核源码目录。
     $bakDir = Join-Path $Root ".tmp"
@@ -245,7 +245,7 @@ if ($NoArchive) {
 | 项 | 值 |
 |---|---|
 | 打包时间 | $(Get-Date -Format "yyyy-MM-dd HH:mm:ss") |
-| 内核版本 | $Version（tools\patrol\__init__.py） |
+| 内核版本 | $Version（patrol\__init__.py） |
 | 内核 __init__.py SHA256 | $kernelSha |
 | 打包工程 commit | $commit |
 | 验收 | $verifyLine |

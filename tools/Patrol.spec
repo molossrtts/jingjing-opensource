@@ -2,7 +2,7 @@
 
 
 a = Analysis(
-    ['D:/Code/src/patrol-exe/launcher.py'],
+    ['D:/Code/src/patrol/tools/launcher.py'],
     pathex=['C:/Users/Administrator/Documents/deepseek-harness/default-workspace/tools'],
     binaries=[],
     datas=[('C:/Users/Administrator/Documents/deepseek-harness/default-workspace/tools/patrol/web', 'web')],

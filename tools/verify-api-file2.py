@@ -1,6 +1,6 @@
 """验证 /api/file 的四种情况（修正版）。
 
-注意：`fallback_root` 现在指向 `D:\\Code\\src\\patrol-exe\\current\\notes`，
+注意：`fallback_root` 现在指向 `D:\\Code\\src\\current\\current\\notes`，
 所以那个目录下的路径是**合法**的，文件不存在应报「文件不存在」（404）而不是 403。
 """
 import json
@@ -33,7 +33,7 @@ con = sqlite3.connect(DB)
 real_note = con.execute(
     "SELECT note_path FROM ledger WHERE note_path != '' LIMIT 1").fetchone()[0]
 old_root_note = con.execute(
-    "SELECT note_path FROM ledger WHERE note_path LIKE '%patrol-exe%' LIMIT 1").fetchone()[0]
+    "SELECT note_path FROM ledger WHERE note_path LIKE '%current%' LIMIT 1").fetchone()[0]
 con.close()
 
 CASES = [
@@ -43,7 +43,7 @@ CASES = [
      r"C:\Users\Administrator\Documents\deepseek-harness\default-workspace\notes\不存在的笔记xyz.md",
      404, "文件不存在"),
     ("旧目录内但文件没了",
-     r"D:\Code\src\patrol-exe\current\notes\生活\20261123 测试不存在.md",
+     r"D:\Code\src\current\notes\生活\20261123 测试不存在.md",
      404, "文件不存在"),
     ("完全不在白名单 + 文件存在", r"C:\Windows\win.ini", 403, "路径不在"),
     ("完全不在白名单 + 文件不存在",

@@ -9,7 +9,7 @@ import json
 import os
 import sys
 
-TOOLS = r"C:\Users\Administrator\Documents\deepseek-harness\default-workspace\tools"
+TOOLS = r"D:\Code\src"
 sys.path.insert(0, TOOLS)
 
 from patrol import config as C          # noqa: E402

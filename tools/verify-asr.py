@@ -15,7 +15,7 @@ import sys
 import time
 
 TOOLS = (sys.argv[1] if len(sys.argv) > 1
-         else r"C:\Users\Administrator\Documents\deepseek-harness\default-workspace\tools")
+         else r"D:\Code\src")
 sys.path.insert(0, TOOLS)
 
 from patrol import asr  # noqa: E402
