@@ -1,0 +1,421 @@
+{
+  "/api/autostart": {
+    "__code__": 200,
+    "shape": {
+      "args": "str",
+      "command": "str",
+      "detail": "str",
+      "installed": "bool",
+      "ok": "bool",
+      "task": "str"
+    }
+  },
+  "/api/capabilities": {
+    "__code__": 200,
+    "shape": {
+      "capabilities": {
+        "asr": {
+          "__dict_keys__": [
+            "enabled",
+            "installed",
+            "ok",
+            "reason"
+          ]
+        },
+        "auto": {
+          "__dict_keys__": [
+            "cap",
+            "enabled",
+            "in_window",
+            "interval_minutes",
+            "last_ts",
+            "ok",
+            "reason",
+            "used",
+            "window"
+          ]
+        },
+        "chat": {
+          "__dict_keys__": [
+            "api",
+            "enabled",
+            "model",
+            "ok",
+            "reason"
+          ]
+        },
+        "judge": {
+          "__dict_keys__": [
+            "api",
+            "enabled",
+            "model",
+            "ok",
+            "reason"
+          ]
+        },
+        "write": {
+          "__dict_keys__": [
+            "enabled",
+            "ok",
+            "reason"
+          ]
+        }
+      },
+      "ok": "bool"
+    }
+  },
+  "/api/config": {
+    "__code__": 200,
+    "shape": {
+      "config": {
+        "asr": {
+          "__dict_keys__": [
+            "api",
+            "cache_dir",
+            "device",
+            "enabled",
+            "engine",
+            "ffmpeg",
+            "gear",
+            "max_per_run",
+            "max_seconds",
+            "min_tier",
+            "model",
+            "models_dir",
+            "pylibs",
+            "python",
+            "script",
+            "timeout"
+          ]
+        },
+        "auto": {
+          "__dict_keys__": [
+            "enabled",
+            "interval_minutes",
+            "max_per_day",
+            "window"
+          ]
+        },
+        "chat": {
+          "__dict_keys__": [
+            "api_key",
+            "enabled",
+            "max_tokens",
+            "system",
+            "temperature",
+            "timeout"
+          ]
+        },
+        "fetch": {
+          "__dict_keys__": [
+            "auto_dirs_keywords_per",
+            "auto_dirs_max",
+            "auto_dirs_pool",
+            "concurrency",
+            "cooldown_after_fails",
+            "cooldown_hours",
+            "direction_pool",
+            "directions",
+            "pool_rules",
+            "proxy",
+            "retries",
+            "source_rules",
+            "timeout",
+            "total_budget_seconds",
+            "user_agent"
+          ]
+        },
+        "judge": {
+          "__dict_keys__": [
+            "api",
+            "api_key",
+            "enabled",
+            "max_tokens",
+            "min_tier",
+            "model",
+            "reasoning_effort",
+            "standard",
+            "temperature",
+            "timeout",
+            "total_budget_seconds"
+          ]
+        },
+        "limits": {
+          "__dict_keys__": [
+            "max_download_mb",
+            "max_items_per_run",
+            "max_queue"
+          ]
+        },
+        "llm": {
+          "__dict_keys__": [
+            "api",
+            "api_key",
+            "base_url",
+            "model"
+          ]
+        },
+        "output": {
+          "__dict_keys__": [
+            "daily_report",
+            "download_video",
+            "evergreen",
+            "evergreen_min_tier",
+            "fallback_root",
+            "ledger",
+            "note_by_cluster",
+            "note_mode",
+            "notes_root",
+            "report_hour",
+            "report_root",
+            "video_dirs",
+            "video_min_tier",
+            "video_root",
+            "viewers"
+          ]
+        },
+        "sources": {
+          "__elem_count__": "any",
+          "__list_dict_keys__": [
+            "auto_disabled_at",
+            "auto_disabled_reason",
+            "cookie",
+            "days",
+            "enabled",
+            "enabled_by_user_at",
+            "fields",
+            "keyword",
+            "mid",
+            "min_interval_minutes",
+            "mode",
+            "name",
+            "note",
+            "order",
+            "path",
+            "placeholder",
+            "quota",
+            "quota_note",
+            "quota_tuned_at",
+            "type",
+            "url",
+            "with_subtitle"
+          ]
+        },
+        "write": {
+          "__dict_keys__": [
+            "append_url",
+            "cookie",
+            "enabled",
+            "max_chars",
+            "max_per_day",
+            "platform"
+          ]
+        }
+      },
+      "ok": "bool"
+    }
+  },
+  "/api/diag": {
+    "__code__": 200,
+    "shape": {
+      "diag": {
+        "cwd": "str",
+        "exe": "str",
+        "frozen": "bool",
+        "fs_encoding": "str",
+        "mkdir_chinese": "str",
+        "preferred": "str",
+        "py": "str",
+        "stdout_enc": "str",
+        "utf8_mode": "bool",
+        "write_ascii": "str",
+        "write_chinese": "str"
+      },
+      "ok": "bool"
+    }
+  },
+  "/api/items?limit=5": {
+    "__code__": 200,
+    "shape": {
+      "counts": {
+        "starred": "number",
+        "unread": "number"
+      },
+      "items": {
+        "__elem_count__": "any",
+        "__list_dict_keys__": [
+          "asr_chars",
+          "asr_error",
+          "asr_path",
+          "file_path",
+          "key",
+          "kind",
+          "note_path",
+          "read",
+          "source",
+          "star",
+          "tier",
+          "title",
+          "title_zh",
+          "ts",
+          "url",
+          "why"
+        ]
+      },
+      "ok": "bool"
+    }
+  },
+  "/api/models": {
+    "__code__": 200,
+    "shape": {
+      "groups": {
+        "__elem_count__": "any",
+        "__list_dict_keys__": [
+          "api",
+          "label",
+          "models"
+        ]
+      },
+      "ok": "bool"
+    }
+  },
+  "/api/ping": {
+    "__code__": 200,
+    "shape": {
+      "ok": "bool",
+      "version": "str",
+      "web_stamp": "number"
+    }
+  },
+  "/api/progress": {
+    "__code__": 200,
+    "shape": {
+      "ok": "bool",
+      "progress": {
+        "detail": "str",
+        "done": "number",
+        "elapsed": "number",
+        "run": "str",
+        "stage": "str",
+        "started": "number",
+        "total": "number"
+      }
+    }
+  },
+  "/api/report": {
+    "__code__": 200,
+    "shape": {
+      "count": "number",
+      "dir": "str",
+      "enabled": "bool",
+      "hour": "number",
+      "items": {
+        "__elem_count__": "any",
+        "__list_dict_keys__": [
+          "date",
+          "mtime",
+          "path",
+          "size"
+        ]
+      },
+      "ok": "bool"
+    }
+  },
+  "/api/source-templates": {
+    "__code__": 200,
+    "shape": {
+      "ok": "bool",
+      "templates": {
+        "__elem_count__": "any",
+        "__list_dict_keys__": [
+          "fields",
+          "keyword",
+          "mid",
+          "mode",
+          "name",
+          "path",
+          "placeholder",
+          "quota",
+          "type",
+          "url"
+        ]
+      }
+    }
+  },
+  "/api/sources": {
+    "__code__": 200,
+    "shape": {
+      "ok": "bool",
+      "run_stats": {
+        "__dynkey_dict_keys__": [
+          "fail_streak",
+          "fails",
+          "last_fail_ts",
+          "last_reason",
+          "last_ts",
+          "ok_rate",
+          "runs",
+          "tries"
+        ]
+      },
+      "sources": {
+        "__elem_count__": "any",
+        "__list_dict_keys__": [
+          "auto_disabled_at",
+          "auto_disabled_reason",
+          "cookie",
+          "days",
+          "enabled",
+          "enabled_by_user_at",
+          "fields",
+          "keyword",
+          "mid",
+          "min_interval_minutes",
+          "mode",
+          "name",
+          "note",
+          "order",
+          "path",
+          "placeholder",
+          "quota",
+          "quota_note",
+          "quota_tuned_at",
+          "type",
+          "url",
+          "with_subtitle"
+        ]
+      },
+      "types": [
+        "str"
+      ]
+    }
+  },
+  "/api/stats?days=7": {
+    "__code__": 200,
+    "shape": {
+      "by_source_tier": {
+        "__elem_count__": "any",
+        "__list_dict_keys__": [
+          "n",
+          "source",
+          "tier"
+        ]
+      },
+      "days": "number",
+      "notes": {
+        "count": "number",
+        "last_ts": "number"
+      },
+      "ok": "bool",
+      "queue": "number",
+      "usage": {
+        "avg_completion": "number",
+        "avg_items": "number",
+        "avg_prompt": "number",
+        "last_model": "str",
+        "last_ts": "number",
+        "rounds": "number"
+      }
+    }
+  }
+}

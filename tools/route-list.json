@@ -1,0 +1,42 @@
+{
+ "do_GET": [
+  "/",
+  "/api",
+  "/api/autostart",
+  "/api/bili/hot",
+  "/api/bili/rank",
+  "/api/bili/search",
+  "/api/bili/user",
+  "/api/capabilities",
+  "/api/config",
+  "/api/diag",
+  "/api/file",
+  "/api/items",
+  "/api/judge/standard",
+  "/api/models",
+  "/api/obsidian",
+  "/api/open_probe",
+  "/api/ping",
+  "/api/progress",
+  "/api/report",
+  "/api/search",
+  "/api/source-templates",
+  "/api/sources",
+  "/api/stats"
+ ],
+ "do_POST": [
+  "/api/cancel",
+  "/api/chat",
+  "/api/config",
+  "/api/fetch",
+  "/api/item/mark",
+  "/api/judge",
+  "/api/open",
+  "/api/report-make",
+  "/api/run",
+  "/api/source-detect",
+  "/api/source-test",
+  "/api/write/comment",
+  "/api/write/preview"
+ ]
+}

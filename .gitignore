@@ -27,3 +27,18 @@ tmp/
 logs/
 *.log
 
+# ===== 打包产物（2026-11-28 并入 patrol-exe 时加）=====
+# 这些是 release.ps1 跑出来的，二进制不入库，靠 git tag + RELEASE.md 追溯
+dist/
+dist.bak*/
+build/
+releases/
+current/
+.tmp/
+
+# PyInstaller 生成的中间文件（但 Patrol.spec 是手写的配置，必须入库）
+*.pyz
+*.pyo
+
+# 发版时的临时备份
+*.bak-*
