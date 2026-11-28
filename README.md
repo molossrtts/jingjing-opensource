@@ -190,9 +190,16 @@ patrol/
 ├── bili_api.py      B 站接口封装
 ├── import_seen.py   历史去重数据导入
 ├── _base.py         HTTP/配置层工具      _util.py  流程层工具
-└── sources/         数据源
-    ├── base.py        基类 + 注册表 + 类型嗅探
-    ├── rss.py  html.py  api.py  bili.py
+├── sources/         数据源
+│   ├── base.py        基类 + 注册表 + 类型嗅探
+│   └── rss.py  html.py  api.py  bili.py
+└── tools/           验收与打包（不参与运行，见「测试」）
+    ├── regression.py      回归 40 项
+    ├── api-snapshot.py    接口结构快照
+    ├── route-list.py      路由清单
+    ├── verify-*.py        各种功能验收
+    ├── release.ps1        发版脚本
+    └── Patrol.spec        PyInstaller 配置
 ```
 
 数据落在 `tmp/patrol.db`（SQLite）：
@@ -213,6 +220,7 @@ patrol/
 ## 测试
 
 ```powershell
+cd tools
 python regression.py            # 40 项，离线几秒，退出码 0 = 全过
 python api-snapshot.py --diff   # 接口结构有没有退化
 python route-list.py --diff     # 路由有没有漏（改 server.py 必跑）
@@ -223,9 +231,17 @@ python verify-full-round.py     # 端到端真跑一轮（在线，花 API 钱�
 （建临时库调 `record()` 看账本多没多一条、调 `_write_note()` 看文件写没写出来）。
 因为「删掉一段代码」这类事故，文本检查抓不到。
 
-> ⚠️ **这四个工具目前在配套的打包工程仓库里**（`src\patrol-exe\`），
-> 且内部还硬编码了本机绝对路径，**直接复制到别处跑不起来**。
-> 开源前需要把它们解耦成「只用 `__file__` 定位、路径从参数或环境变量读」。
+**路径不再硬编码**（`tools/_paths.py` 负责解析，三级定位）：
+
+1. 环境变量 `PATROL_TOOLS` —— 显式指定，CI / 多环境最可靠
+2. 从 `_paths.py` 自己的位置反推（它在 `<包名>/tools/`，往上两级就是包父目录）
+3. 已经能 `import patrol` 时反推（兼容「工具和包同层」的老布局）
+
+所以 **clone 到任何目录都能跑**，不用改代码。
+
+> ⚠️ **工具必须在 `tools/` 子目录，不能和源码放同一层。**
+> 否则 Python 把脚本目录放进 `sys.path[0]`，`import http` 会命中内核自己的
+> `http.py`，标准库被遮蔽，报 `No module named 'http.client'`。
 
 ---
 
