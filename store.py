@@ -355,7 +355,13 @@ class Store:
                 "   cluster=excluded.cluster, run=excluded.run, summary=excluded.summary,"
                 "   hot=excluded.hot, file_path=excluded.file_path,"
                 "   asr_chars=excluded.asr_chars, asr_path=excluded.asr_path,"
-                "   title_zh=excluded.title_zh, asr_error=excluded.asr_error",
+                # ⚠️ title_zh 用 CASE（2026-11-28 修）：
+                # 重判时模型不一定再给译名，原来是无条件覆盖 →
+                # 一次重判就把 11-26 那批 17 条的译名全抹成空了。
+                # 新值为空时保留旧值，新值非空才更新。
+                "   title_zh=CASE WHEN excluded.title_zh != ''"
+                "     THEN excluded.title_zh ELSE ledger.title_zh END,"
+                "   asr_error=excluded.asr_error",
                 (item.key, int(time.time()), item.source, item.title[:300],
                  item.url, tier, (why or "")[:120], note_path, (cluster or "")[:40],
                  (run or "")[:32], (summary or item.summary or "")[:2000], hot,
