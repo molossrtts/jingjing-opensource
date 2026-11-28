@@ -13,20 +13,21 @@
        bg=bluish-950 · panel=neutral-850 · surface=bluish-850 · hover=bluish-800
        line=neutral-700 · 主文字=bluish-50 · 次要=bluish-300/400 · 更淡=neutral-500
        原来是 GitHub 那套偏蓝的 var(--bg)/var(--panel)/var(--hover)，和 DSH 不是一个观感。 */
-    --bg:#151517; --panel:#232324; --surface:#2c2c2e; --hover:#353638;
-    --line:#3c3c3d; --fg:#f9fafb; --panel2:#2a2a2c;
+    /* 2026-11-28：换成如意手驾驶舱同款深蓝色系（从界面截图逐点取色） */
+    --bg:#0d1117; --panel:rgba(22,32,46,.82); --surface:#22304a; --hover:#2c3e5c;
+    --line:rgba(198,220,246,.16); --fg:#e6eef8; --panel2:#16202e;
     /* 玻璃感：顶部 1px 内高光 + 外投影——纯深色底上没有背景图可透，靠这两样才“浮”得起来 */
     --glow:inset 0 1px 0 rgba(255,255,255,.055), 0 6px 20px rgba(0,0,0,.35);
     --glow-lg:inset 0 1px 0 rgba(255,255,255,.07), 0 18px 48px rgba(0,0,0,.55);
-    --dim:#adb2b8; --dim2:#7f8287; --ok:#3fb950; --bad:#f85149;
+    --dim:#9fb0c4; --dim2:#6b7f99; --ok:#3fb950; --bad:#f85149;
     --warn:#d29922; --link:#58a6ff;
     color-scheme:dark;   /* 原生控件（下拉弹层/数字箭头/滚动条）跟着变深，不然弹出来是白底 */
   }
   *{box-sizing:border-box}
   html,body{height:100%}
   body{margin:0;color:var(--fg);overflow:hidden;
-       /* 极淡的径向渐变——DSH 的背景是图，这里至少别是一笔死黑 */
-       background:radial-gradient(130% 100% at 50% 0%, #1c1c1e 0%, var(--bg) 58%) fixed, var(--bg);
+       /* 2026-11-28：加背景图 —— 毛玻璃需要背后有东西才透得出来 */
+       background:url("bg.webp") center/cover fixed no-repeat, var(--bg);
        display:flex;flex-direction:column;
        font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
   header{flex:none;display:flex;align-items:center;gap:12px;padding:10px 16px;
@@ -96,6 +97,7 @@
   .pooltag .wbtn{color:var(--dim2);font-size:10px;padding:0 2px}
   .pooltag .wbtn:hover{color:var(--link)}
   .pane{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+        -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
         box-shadow:var(--glow);padding:12px;display:flex;flex-direction:column;min-height:0}
   .pane h2{font-size:12px;margin:0 0 8px;color:var(--dim);font-weight:600;
            flex:none;display:flex;align-items:center;gap:8px}
@@ -117,7 +119,7 @@
   .modal .mtip[data-kind=info]{border-color:#1f6feb;background:#0d1d33;color:#79c0ff}
 .modal .box{width:min(920px,94vw);max-height:88vh;overflow:auto;background:var(--panel);
               border:1px solid var(--line);border-radius:16px;padding:18px;
-              box-shadow:var(--glow-lg)}
+              box-shadow:var(--glow-lg); -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);}
   /* 标题栏带「保存」，必须钉在弹窗顶上——否则滚到底下改配置时按钮早看不见了 */
   .modal .box h2{font-size:14px;margin:0 0 12px;display:flex;align-items:center;gap:10px;
                  position:sticky;top:0;z-index:3;background:var(--panel);
