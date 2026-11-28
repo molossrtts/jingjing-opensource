@@ -1,11 +1,11 @@
 # Patrol（千里目）桌面版
 
-把 `tools\patrol\`（纯 Python 内核）打包成 Windows exe，双击即用。
+把 `patrol\`（纯 Python 内核）打包成 Windows exe，双击即用。
 
 **源码不在这里**——内核只有一份，在主区：
 
 ```
-C:\Users\Administrator\Documents\deepseek-harness\default-workspace\tools\patrol\
+D:\Code\src\patrol\
 ```
 
 本目录只放**打包工程**（入口壳 + 构建产物 + 发版记录）。
@@ -19,12 +19,12 @@ C:\Users\Administrator\Documents\deepseek-harness\default-workspace\tools\patrol
 $env:PYTHONPATH = "D:\tools\pyinstaller"
 
 python -m PyInstaller --noconfirm --clean --onedir --console --name Patrol `
-  --paths "C:\Users\Administrator\Documents\deepseek-harness\default-workspace\tools" `
-  --add-data "C:\Users\Administrator\Documents\deepseek-harness\default-workspace\tools\patrol\web;web" `
-  --distpath "D:\Code\src\patrol-exe\dist" `
-  --workpath "D:\Code\src\patrol-exe\build" `
-  --specpath "D:\Code\src\patrol-exe" `
-  "D:\Code\src\patrol-exe\launcher.py"
+  --paths "D:\Code\src" `
+  --add-data "D:\Code\src\patrol\web;web" `
+  --distpath "D:\Code\src\dist" `
+  --workpath "D:\Code\src\build" `
+  --specpath "D:\Code\src" `
+  "D:\Code\src\launcher.py"
 ```
 
 产物：`dist\Patrol\Patrol.exe`（整个 `Patrol\` 目录一起发，别只发 exe）。
@@ -54,7 +54,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\release.ps1
 | 7 | `git tag vX.Y.Z` | tag 已存在 |
 | 8 | 归档 `releases\vX.Y.Z\` + `RELEASE.md` | — |
 
-**版本号只有一处真源**：`tools\patrol\__init__.py` 的 `__version__`。这边不建 VERSION 文件——
+**版本号只有一处真源**：`patrol\__init__.py` 的 `__version__`。这边不建 VERSION 文件——
 两个地方各存一份，迟早对不上。`-Version` 参数只用于「确认」，和内核不一致会直接拒绝。
 
 `RELEASE.md` 里记：打包时间、内核版本、内核 `__init__.py` 的 SHA256、打包工程 commit、
