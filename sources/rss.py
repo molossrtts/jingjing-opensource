@@ -40,23 +40,46 @@ def _link_of(node):
     原来只用 `_text(node, ("link", "guid"))`，Atom 源的 URL 全部取到空串。
     实测后果：arXiv 抓了 132 条，**条条没有链接**；阮一峰周刊 3 条也全丢。
     """
+    # ⚠️ 顺序很重要（2026-11-28 修）：
+    #   arXiv 的每个 entry 有多个 <link>（alternate / pdf / self / related），
+    #   原来「遇到第一个有 href 的就返回」——**拿到哪个取决于 XML 里的顺序**。
+    #   顺序一变，同一篇文章就算出两个不同的 key：账本里变成两条，
+    #   一条 tier=3 一条 tier=2，界面和笔记各读一条 → 用户看到「笔记标 2、软件标 3」。
+    #
+    #   实测规模：67 组「同标题既有 u: 又有 t:」，全是这么来的。
+    #
+    # 改法：**先找 rel="alternate"**（那才是文章页），找不到再退回任意 link。
+    cand = []
     for child in node:
         if _local(child.tag) not in _LINK:
             continue
+        cand.append(child)
+
+    # ① 优先 rel="alternate" 的 href
+    for child in cand:
+        h = (child.get("href") or "").strip()
+        if h and (child.get("rel") or "").lower() == "alternate":
+            return h
+
+    # ② 退而求其次：文本形式的 <link>URL</link>（RSS 2.0）
+    for child in cand:
         t = (child.text or "").strip()
-        if t:
+        if t.startswith(("http://", "https://")):
             return t
-        h = (child.get("href") or "").strip()   # Atom
+
+    # ③ 最后才是任意 href（排除 pdf / self，它们不是文章页）
+    for child in cand:
+        h = (child.get("href") or "").strip()
+        rel = (child.get("rel") or "").lower()
+        if h and rel not in ("self", "related", "enclosure"):
+            return h
+
+    # ④ 实在没有，返回第一个非空 href（总比空串强）
+    for child in cand:
+        h = (child.get("href") or "").strip()
         if h:
             return h
-        # Atom 有时把 href 放在 <link rel="alternate" href="..."/>，
-        # 而第一个 <link> 可能是 rel="self" 或 pdf —— 优先 alternate
-    # 再扫一遍，专门找 rel="alternate"
-    for child in node:
-        if _local(child.tag) in _LINK:
-            h = (child.get("href") or "").strip()
-            if h and (child.get("rel") or "").lower() in ("alternate", ""):
-                return h
+
     return ""
 
 
