@@ -385,9 +385,21 @@ class BiliSource(Source):
             subs = (sd.get("subtitle") or {}).get("subtitles") or []
             if not subs:
                 return ""
-            # 优先中文
-            target = next((s for s in subs
-                           if "zh" in (s.get("lan") or "").lower()), subs[0])
+            # 字幕语言优先级（2026-11-28 改）：
+            #   原来是「第一个 lan 含 zh 的」，而 zh-CN（简体）和 zh-Hant（繁体）
+            #   都能命中 —— 视频同时有简繁两版时取哪个是碰运气。
+            #   现在显式排序：简体 > 繁体 > 其他中文 > 第一个。
+            def _lan_score(s):
+                lan = (s.get("lan") or "").lower()
+                if lan in ("zh-cn", "zh-hans", "zh"):
+                    return 0        # 简体
+                if lan in ("zh-hant", "zh-tw", "zh-hk"):
+                    return 1        # 繁体
+                if lan.startswith("zh"):
+                    return 2        # 其他中文
+                return 9            # 非中文
+
+            target = sorted(subs, key=_lan_score)[0]
             sub_url = target.get("subtitle_url") or ""
             if not sub_url:
                 return ""

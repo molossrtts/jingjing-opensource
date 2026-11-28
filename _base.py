@@ -66,17 +66,36 @@ def _redact(cfg):
 # ── 对话动作：只允许「单个字段」的修改 ──
 
 def _extract_json(text):
-    """从模型回复里挖出一个 JSON 对象。挖不到抛 ValueError。"""
+    """从模型回复里挖出一个 JSON 对象。挖不到抛 ValueError。
+
+    ⚠️ **不能只取「第一个 { 到最后一个 }」**（2026-11-28 改）：
+    模型偶尔会在 JSON 前后夹带说明文字，或者返回两个对象
+    （「我改好了：{\"a\":1} 顺带也改了 {\"b\":2}」）。那种情况下
+    首尾拼接会得到一个非法 JSON，`json.loads` 直接抛异常，
+    而真实原因（「它返回了两段」）被异常信息盖住。
+
+    改用 `raw_decode` 从每个 `{` 位置尝试解析：**第一个能成功解析的对象就是答案**。
+    """
     t = (text or "").strip()
     if t.startswith("```"):
         parts = t.split("\n", 1)
         t = parts[1] if len(parts) > 1 else ""
         if t.rstrip().endswith("```"):
             t = t.rstrip()[:-3]
-    i, j = t.find("{"), t.rfind("}")
-    if i < 0 or j <= i:
-        raise ValueError("no json object")
-    return json.loads(t[i:j + 1])
+
+    dec = json.JSONDecoder()
+    # 从每个 { 尝试；成功即返回（第一个就够——模型通常把要的放在最前）
+    idx = t.find("{")
+    while idx >= 0:
+        try:
+            obj, _end = dec.raw_decode(t, idx)
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            pass
+        idx = t.find("{", idx + 1)
+
+    raise ValueError("no json object")
 
 
 
