@@ -6,8 +6,10 @@
 
 **定位顺序**（越靠前越优先）：
 1. 环境变量 `PATROL_TOOLS` —— 显式指定，最可靠（CI、多环境都用它）
-2. 已经能 `import patrol` —— 说明 `sys.path` 里有它，直接反推
-3. 本机默认路径 —— 只作兜底，别人机器上没有，会走到 4
+2. **从本文件位置反推** —— 本文件在 `<pkg>/tools/` 下，`<pkg>` 的父目录就是 tools 目录
+   （2026-11-28 改：原来靠 `import patrol` 反推，但工具搬进子目录后
+   脚本目录不再能 import 到包，会静默退到第 3 层拿到旧路径）
+3. 已经能 `import patrol` —— 兼容「工具和包同层」的老布局
 4. 都失败 → 抛一个**说清怎么办**的错，而不是 `NameError`
 
 **注意**：`api-snapshot.py` 不需要它（那个文件里没有路径硬编码）。
@@ -23,19 +25,21 @@ def tools_dir():
     if env and os.path.isdir(env):
         return os.path.abspath(env)
 
-    # ② 已经能 import patrol：它就在 <tools>/patrol/ 下，反推两层
+    # ② **从脚本位置反推**（2026-11-28 改）：
+    #    本文件在 <pkg>/tools/ 下，所以 <pkg> 的父目录就是「tools 目录」。
+    #    这比「import patrol 再反推」可靠 —— 那要求脚本目录恰好能 import 到包，
+    #    工具搬进子目录后就不成立了（曾经因此退到第 ③ 层，返回了旧路径）。
+    here = os.path.dirname(os.path.abspath(__file__))      # <pkg>/tools
+    pkg = os.path.dirname(here)                            # <pkg>
+    if os.path.isfile(os.path.join(pkg, "__init__.py")):
+        return os.path.dirname(pkg)                        # <pkg> 的父目录
+
+    # ③ 已经能 import patrol（兼容「工具和包同层」的老布局）
     try:
         import patrol
         return os.path.dirname(os.path.dirname(os.path.abspath(patrol.__file__)))
     except Exception:
         pass
-
-    # ③ 本机默认（开发时的兜底；别人机器上不存在，会落到 ④）
-    for cand in (
-        r"C:\Users\Administrator\Documents\deepseek-harness\default-workspace\tools",
-    ):
-        if os.path.isdir(cand):
-            return cand
 
     # ④ 明确告诉人怎么办，而不是让它变成后续的 NameError
     raise SystemExit(
